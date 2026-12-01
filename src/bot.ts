@@ -1,5 +1,11 @@
 import { Session } from './session.js';
-import { parsePage, parsePints, type PageState, type DrinkTarget } from './parser.js';
+import {
+  parsePage,
+  parsePints,
+  type PageState,
+  type DrinkTarget,
+  type BankForm,
+} from './parser.js';
 import { VAMPIRE_NAME, VAMPIRE_PASS } from './config.js';
 
 export class Bot {
@@ -100,6 +106,16 @@ export class Bot {
   async fight(targetName: string, zToken: string | null): Promise<PageState> {
     const fields: Record<string, string> = { action: 'fight', target: targetName };
     if (zToken) fields['z'] = zToken;
+    return this.postAction(fields);
+  }
+
+  async deposit(bankForm: BankForm, amount: number, zToken: string | null): Promise<PageState> {
+    const fields: Record<string, string> = {
+      ...bankForm.params,
+      action: bankForm.action,
+      [bankForm.amountField]: String(amount),
+    };
+    if (zToken && !('z' in fields)) fields['z'] = zToken;
     return this.postAction(fields);
   }
 

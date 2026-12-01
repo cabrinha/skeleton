@@ -119,3 +119,52 @@ describe('parsePints', () => {
     expect(parsePints('<br>Nothing happens.<br>')).toBe(0);
   });
 });
+
+describe('coins, bankForm, and threats', () => {
+  it('parses coins and deposit bankForm', () => {
+    const html = `
+      <div style="border: 1px solid">
+        Action Points: 50 / 90
+        You have 2,345 coins.
+        <table><tr>
+          ${moveCell(10, 9)}
+        </tr><tr>
+          <td><b>Self</b>
+            <form action="blood.pl" method="post">
+              <input type="hidden" name="action" value="deposit">
+              <input type="text" name="amount" value="">
+              <input type="submit" value="Deposit">
+            </form>
+          </td>
+          ${moveCell(11, 10)}
+        </tr></table>
+      </div>
+    `;
+    const state = parsePage(html, 'Self');
+    expect(state.coins).toBe(2345);
+    expect(state.bankForm).toEqual({
+      action: 'deposit',
+      amountField: 'amount',
+      params: { action: 'deposit' },
+    });
+  });
+
+  it('detects hunters, paladins, and werewolves as threats', () => {
+    const html = `
+      <div style="border: 1px solid">
+        Action Points: 50 / 90
+        <table><tr>
+          ${moveCell(10, 9, '<span class="paladin">Paladin</span>')}
+        </tr><tr>
+          <td><b>Self</b></td>
+          ${moveCell(11, 10, 'A Werewolf prowls here <a href="blood.pl?action=fight&target=Van+Helsing">Fight</a>')}
+        </tr></table>
+      </div>
+    `;
+    const state = parsePage(html, 'Self');
+    expect(state.grid.get('10,9')?.threats).toContain('Paladin');
+    expect(state.grid.get('11,10')?.threats).toEqual(
+      expect.arrayContaining(['Van Helsing', 'Werewolf']),
+    );
+  });
+});

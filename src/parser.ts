@@ -11,6 +11,12 @@ export interface DrinkTarget {
   params: Record<string, string>;
 }
 
+export interface BankForm {
+  action: string;
+  amountField: string;
+  params: Record<string, string>;
+}
+
 export interface CellInfo {
   coord: Coord;
   isCurrent: boolean;
@@ -20,14 +26,17 @@ export interface CellInfo {
   humans: string[];
   drinkTargets: DrinkTarget[];
   hunters: string[];
+  threats: string[];
 }
 
 export interface PageState {
   loggedIn: boolean;
   ap: number;
   maxAp: number;
+  coins: number | null;
   position: Coord;
   zToken: string | null;
+  bankForm: BankForm | null;
   grid: Map<string, CellInfo>;
 }
 
@@ -44,9 +53,10 @@ export function parsePage(html: string, selfName: string): PageState {
     if (m) zToken = m[1];
   });
 
-  // AP — search for text node containing "Action Points:"
+  // AP & Coins — search text nodes inside status area
   let ap = 0,
     maxAp = 90;
+  let coins: number | null = null;
   $('*')
     .contents()
     .each((_, node) => {
@@ -56,9 +66,39 @@ export function parsePage(html: string, selfName: string): PageState {
       if (m) {
         ap = parseInt(m[1], 10);
         maxAp = parseInt(m[2], 10);
-        return false;
+      }
+      if (coins === null && !/bank/i.test(text)) {
+        const cm =
+          text.match(/\bCoins?:\s*(\d[\d,]*)/i) ?? text.match(/You have\s+(\d[\d,]*)\s+coins?/i);
+        if (cm) {
+          coins = parseInt(cm[1].replace(/,/g, ''), 10);
+        }
+      }
+      if (ap > 0 && coins !== null) return false;
+    });
+
+  // Bank deposit form (present when standing on a $BANK$ cell)
+  let bankForm: BankForm | null = null;
+  $('form').each((_, form) => {
+    if (bankForm) return false;
+    const $form = $(form);
+    const actionVal = ($form.find('input[name="action"]').val() as string | undefined) ?? '';
+    if (!/^(bank|deposit)$/i.test(actionVal)) return;
+    const params: Record<string, string> = {};
+    let amountField = 'amount';
+    $form.find('input[name]').each((__, inp) => {
+      const $inp = $(inp);
+      const name = $inp.attr('name') ?? '';
+      if (!name) return;
+      const type = ($inp.attr('type') ?? '').toLowerCase();
+      if (type === 'text' || type === 'number' || /amount|coins|deposit/i.test(name)) {
+        amountField = name;
+      } else {
+        params[name] = ($inp.val() as string | undefined) ?? '';
       }
     });
+    bankForm = { action: actionVal, amountField, params };
+  });
 
   // Game table — find the div with the border that wraps AP + map
   const apDiv = $('div')
@@ -210,6 +250,24 @@ export function parsePage(html: string, selfName: string): PageState {
       }
     });
 
+    // Threats to avoid: hunters, paladins, werewolves (by span/class or non-link text)
+    const threats: string[] = [...hunters];
+    $td.find('[class*="hunter"], [class*="paladin"], [class*="werewolf"]').each((_, el) => {
+      const t = $(el).text().trim() || ($(el).attr('class') ?? '').trim();
+      if (t && !threats.includes(t)) threats.push(t);
+    });
+    const nonLinkText = $td
+      .clone()
+      .find('a, form, b, span.intersect, span.human')
+      .remove()
+      .end()
+      .text();
+    for (const kind of ['Hunter', 'Paladin', 'Werewolf'] as const) {
+      if (new RegExp(`\\b${kind}s?\\b`, 'i').test(nonLinkText) && !threats.includes(kind)) {
+        threats.push(kind);
+      }
+    }
+
     // Humans: rendered as <span class="human">Human</span> in every cell — both
     // adjacent (no drink form) and co-located (followed by a drink form). Detect the
     // span directly; the old leftover-text scan wrongly counted our own <b>Name</b>
@@ -233,10 +291,11 @@ export function parsePage(html: string, selfName: string): PageState {
       humans,
       drinkTargets,
       hunters,
+      threats,
     });
   });
 
-  return { loggedIn, ap, maxAp, position: { x: cx, y: cy }, zToken, grid };
+  return { loggedIn, ap, maxAp, coins, position: { x: cx, y: cy }, zToken, bankForm, grid };
 }
 
 export function parsePints(html: string): number {
