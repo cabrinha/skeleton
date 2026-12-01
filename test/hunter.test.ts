@@ -1,11 +1,15 @@
 import { describe, it, expect } from 'vitest';
-import { Hunter, HUMANS_DRAINED } from '../src/hunter.js';
+import { Hunter, HUMANS_DRAINED, coordQuadrant, coordRing } from '../src/hunter.js';
+import { nearestBank } from '../src/banks.js';
 import type { Bot } from '../src/bot.js';
-import type { CellInfo, DrinkTarget } from '../src/parser.js';
+import type { CellInfo, DrinkTarget, PageState } from '../src/parser.js';
 
 // The sweep/scoring logic lives in private methods; reach them through a typed cast.
 type HunterInternals = {
   nextSweepPos(x: number, y: number): { x: number; y: number };
+  nextSpiralPos(x: number, y: number): { x: number; y: number };
+  stepToward(x: number, y: number, tx: number, ty: number): { x: number; y: number };
+  pickSafeMove(state: PageState, desiredX: number, desiredY: number): { x: number; y: number };
   isDrained(drained: Set<string>, t: DrinkTarget): boolean;
   cellScore(cell: CellInfo): number;
   drainedAt(x: number, y: number): Set<string>;
@@ -16,7 +20,13 @@ function newHunter(): Hunter & HunterInternals {
   return new Hunter(undefined as unknown as Bot) as unknown as Hunter & HunterInternals;
 }
 
-function cell(x: number, y: number, humans: string[], vampires: string[]): CellInfo {
+function cell(
+  x: number,
+  y: number,
+  humans: string[],
+  vampires: string[],
+  threats: string[] = [],
+): CellInfo {
   return {
     coord: { x, y },
     isCurrent: false,
@@ -25,7 +35,10 @@ function cell(x: number, y: number, humans: string[], vampires: string[]): CellI
     vampires,
     humans,
     drinkTargets: [],
-    hunters: [],
+    hunters: threats.filter(
+      t => !t.toLowerCase().includes('paladin') && !t.toLowerCase().includes('werewolf'),
+    ),
+    threats,
   };
 }
 
@@ -84,5 +97,79 @@ describe('cellScore', () => {
     drained.add(HUMANS_DRAINED); // all humans here are dry
     drained.add('V1'); // this vampire is dry
     expect(h.cellScore(cell(10, 10, ['Human', 'Human'], ['V1']))).toBe(0);
+  });
+
+  it('drops cells with hunters, paladins, or werewolves to zero', () => {
+    const h = newHunter();
+    expect(h.cellScore(cell(10, 10, ['Human', 'Human'], ['V1'], ['Hunter']))).toBe(0);
+    expect(h.cellScore(cell(10, 10, ['Human'], [], ['Paladin']))).toBe(0);
+    expect(h.cellScore(cell(10, 10, [], ['V1'], ['Werewolf']))).toBe(0);
+  });
+});
+
+describe('pickSafeMove', () => {
+  it('avoids threatened cells and picks a safe neighbor', () => {
+    const h = newHunter();
+    const grid = new Map<string, CellInfo>();
+    grid.set('10,10', { ...cell(10, 10, [], []), isCurrent: true });
+    grid.set('11,10', cell(11, 10, ['Human'], [], ['Paladin']));
+    grid.set('10,11', cell(10, 11, [], []));
+    const state: PageState = {
+      loggedIn: true,
+      ap: 50,
+      maxAp: 90,
+      coins: 0,
+      position: { x: 10, y: 10 },
+      zToken: null,
+      bankForm: null,
+      grid,
+    };
+    const move = h.pickSafeMove(state, 11, 10);
+    expect(move).toEqual({ x: 10, y: 11 });
+  });
+});
+
+describe('nextSpiralPos', () => {
+  it('moves outward from the center and stays within map bounds', () => {
+    const h = newHunter();
+    let pos = { x: 100, y: 100 };
+    const visited = new Set<string>([`${pos.x},${pos.y}`]);
+    for (let i = 0; i < 40; i++) {
+      pos = h.nextSpiralPos(pos.x, pos.y);
+      expect(pos.x).toBeGreaterThanOrEqual(1);
+      expect(pos.x).toBeLessThanOrEqual(200);
+      expect(pos.y).toBeGreaterThanOrEqual(1);
+      expect(pos.y).toBeLessThanOrEqual(200);
+      visited.add(`${pos.x},${pos.y}`);
+    }
+    expect(visited.size).toBeGreaterThan(20);
+  });
+});
+
+describe('stepToward', () => {
+  it('steps one square toward the target', () => {
+    const h = newHunter();
+    expect(h.stepToward(10, 10, 15, 7)).toEqual({ x: 11, y: 9 });
+    expect(h.stepToward(10, 10, 10, 10)).toEqual({ x: 10, y: 10 });
+  });
+});
+
+describe('coord helpers & nearestBank', () => {
+  it('classifies quadrants and rings', () => {
+    expect(coordQuadrant(50, 50)).toBe('NW');
+    expect(coordQuadrant(150, 50)).toBe('NE');
+    expect(coordQuadrant(50, 150)).toBe('SW');
+    expect(coordQuadrant(150, 150)).toBe('SE');
+    expect(coordRing(100, 100)).toBe('center');
+    expect(coordRing(140, 100)).toBe('mid');
+    expect(coordRing(180, 20)).toBe('outer');
+  });
+
+  it('finds the nearest bank by Chebyshev distance', () => {
+    const bank = nearestBank(174, 27);
+    expect(bank.x).toBeGreaterThanOrEqual(1);
+    expect(bank.y).toBeGreaterThanOrEqual(1);
+    const dist = Math.max(Math.abs(bank.x - 174), Math.abs(bank.y - 27));
+    expect(dist).toBeLessThanOrEqual(25);
   });
 });
