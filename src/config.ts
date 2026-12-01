@@ -17,3 +17,6 @@ export const VAMPIRE_COOKIE_IP = process.env.VAMPIRE_COOKIE_IP;
 export const WAIT_FOR_FULL_AP = (process.env.WAIT_FOR_FULL_AP ?? 'true') === 'true';
 export const SINGLE_RUN = (process.env.SINGLE_RUN ?? 'false') === 'true';
 export const SWEEP_DELAY_MS = Math.max(3000, parseFloat(process.env.SWEEP_DELAY ?? '3') * 1000);
+export const BANK_THRESHOLD = parseInt(process.env.BANK_THRESHOLD ?? '2000', 10);
+export const FIGHT_HUNTERS = (process.env.FIGHT_HUNTERS ?? 'false') === 'true';
+export const SWEEP_MODE = (process.env.SWEEP_MODE ?? 'spiral') as 'spiral' | 'diagonal';

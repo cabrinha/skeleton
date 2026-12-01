@@ -15,6 +15,27 @@ export const metrics = {
     help: 'Humans bitten',
     registers: [registry],
   }),
+  vampiresBitten: new Counter({
+    name: 'skeleton_vampires_bitten_total',
+    help: 'Vampires bitten',
+    registers: [registry],
+  }),
+  humanSightings: new Counter({
+    name: 'skeleton_human_sightings_total',
+    help: 'Human sightings by map quadrant and distance ring from center',
+    labelNames: ['quadrant', 'ring'] as const,
+    registers: [registry],
+  }),
+  coins: new Gauge({
+    name: 'skeleton_coins',
+    help: 'Current coins on hand',
+    registers: [registry],
+  }),
+  coinsBanked: new Counter({
+    name: 'skeleton_coins_banked_total',
+    help: 'Total coins deposited at banks',
+    registers: [registry],
+  }),
   huntersEncountered: new Counter({
     name: 'skeleton_hunters_encountered_total',
     help: 'Hunters encountered',

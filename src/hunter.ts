@@ -3,7 +3,16 @@ import { type PageState, type CellInfo, type DrinkTarget } from './parser.js';
 import { metrics } from './metrics.js';
 import { logEvent } from './db.js';
 import { locationName } from './location.js';
-import { AP_SECS_PER_TICK, MAP_SIZE, SWEEP_DELAY_MS, SINGLE_RUN } from './config.js';
+import { nearestBank } from './banks.js';
+import {
+  AP_SECS_PER_TICK,
+  BANK_THRESHOLD,
+  FIGHT_HUNTERS,
+  MAP_SIZE,
+  SINGLE_RUN,
+  SWEEP_DELAY_MS,
+  SWEEP_MODE,
+} from './config.js';
 
 // Sentinel stored in a cell's drained-set once every human there is dry. Humans
 // all share the POST form `t=0|0`, so they have no unique name to dedup on — we
@@ -11,10 +20,35 @@ import { AP_SECS_PER_TICK, MAP_SIZE, SWEEP_DELAY_MS, SINGLE_RUN } from './config
 // so it can never collide with a real vampire name.
 export const HUMANS_DRAINED = '\u0000humans-drained';
 
+export function coordQuadrant(x: number, y: number): 'NW' | 'NE' | 'SW' | 'SE' {
+  const ns = y <= 100 ? 'N' : 'S';
+  const ew = x <= 100 ? 'W' : 'E';
+  return `${ns}${ew}`;
+}
+
+export function coordRing(x: number, y: number): 'center' | 'mid' | 'outer' {
+  const dist = Math.max(Math.abs(x - 100), Math.abs(y - 100));
+  if (dist <= 33) return 'center';
+  if (dist <= 66) return 'mid';
+  return 'outer';
+}
+
 export class Hunter {
   private dirX = 1; // +1 = east, -1 = west
   private dirY = -1; // -1 = NE (y decreasing), +1 = SE (y increasing)
   private drained = new Map<string, Set<string>>(); // "x,y" → drained vampire names + HUMANS_DRAINED
+  private momentumDir: { dx: number; dy: number } | null = null;
+  private momentumLeft = 0;
+  private spiralDirs = [
+    { dx: 1, dy: 0 },
+    { dx: 0, dy: 1 },
+    { dx: -1, dy: 0 },
+    { dx: 0, dy: -1 },
+  ] as const;
+  private spiralDirIdx = 0;
+  private spiralLegLen = 1;
+  private spiralStepInLeg = 0;
+  private spiralLegsDone = 0;
 
   constructor(private readonly bot: Bot) {}
 
@@ -41,6 +75,62 @@ export class Hunter {
     return { x: x + this.dirX, y: ny };
   }
 
+  private nextSpiralPos(x: number, y: number): { x: number; y: number } {
+    const dir = this.spiralDirs[this.spiralDirIdx]!;
+    this.spiralStepInLeg++;
+    if (this.spiralStepInLeg >= this.spiralLegLen) {
+      this.spiralStepInLeg = 0;
+      this.spiralDirIdx = (this.spiralDirIdx + 1) % 4;
+      this.spiralLegsDone++;
+      if (this.spiralLegsDone % 2 === 0) {
+        this.spiralLegLen++;
+      }
+    }
+    const nx = x + dir.dx;
+    const ny = y + dir.dy;
+    if (nx < 1 || nx > MAP_SIZE || ny < 1 || ny > MAP_SIZE) {
+      // Reset spiral leg length if we hit the map edge so we don't march off-map.
+      this.spiralLegLen = 1;
+      this.spiralStepInLeg = 0;
+      this.spiralLegsDone = 0;
+      return {
+        x: Math.max(1, Math.min(MAP_SIZE, nx)),
+        y: Math.max(1, Math.min(MAP_SIZE, ny)),
+      };
+    }
+    return { x: nx, y: ny };
+  }
+
+  private stepToward(x: number, y: number, tx: number, ty: number): { x: number; y: number } {
+    return {
+      x: Math.max(1, Math.min(MAP_SIZE, x + Math.sign(tx - x))),
+      y: Math.max(1, Math.min(MAP_SIZE, y + Math.sign(ty - y))),
+    };
+  }
+
+  private pickSafeMove(
+    state: PageState,
+    desiredX: number,
+    desiredY: number,
+  ): { x: number; y: number } {
+    const desired = state.grid.get(`${desiredX},${desiredY}`);
+    if (!desired || desired.threats.length === 0) {
+      return { x: desiredX, y: desiredY };
+    }
+    // Avoid cell with hunter/paladin/werewolf: pick closest safe adjacent cell.
+    let best: { x: number; y: number } | null = null;
+    let bestDist = Infinity;
+    for (const cell of state.grid.values()) {
+      if (cell.isCurrent || cell.threats.length > 0) continue;
+      const d = Math.abs(cell.coord.x - desiredX) + Math.abs(cell.coord.y - desiredY);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { x: cell.coord.x, y: cell.coord.y };
+      }
+    }
+    return best ?? { x: desiredX, y: desiredY };
+  }
+
   // True if this drink target should be skipped as already-drained. Vampires dedup
   // by their unique name; humans (POST `t=0|0`) share one name, so they're gated by
   // the per-cell HUMANS_DRAINED sentinel instead.
@@ -63,7 +153,11 @@ export class Hunter {
       const cell = cur.grid.get(key);
       if (!cell) return;
 
-      const target = cell.drinkTargets.find(t => !this.isDrained(drained, t));
+      const available = cell.drinkTargets
+        .filter(t => !this.isDrained(drained, t))
+        // Prioritize humans (POST) before vampires (GET)
+        .sort((a, b) => (a.method === b.method ? 0 : a.method === 'post' ? -1 : 1));
+      const target = available[0];
       if (!target) return;
 
       this.log(`Drinking from '${target.name}' (${target.method}) at ${locationName(x, y)}`);
@@ -79,9 +173,14 @@ export class Hunter {
 
       this.log(`  → got ${pints} pint(s)`);
       metrics.pintsTotal.inc(pints);
-      metrics.humansBitten.inc();
+      if (target.method === 'post') {
+        metrics.humansBitten.inc();
+        metrics.sessionHumans.inc();
+        metrics.humanSightings.inc({ quadrant: coordQuadrant(x, y), ring: coordRing(x, y) });
+      } else {
+        metrics.vampiresBitten.inc();
+      }
       metrics.sessionPints.inc(pints);
-      metrics.sessionHumans.inc();
       await logEvent('drink', { target: target.name, pints, pos: { x, y }, ap: next.ap });
       // update AP metrics after each drink
       metrics.ap.set(next.ap);
@@ -154,6 +253,7 @@ export class Hunter {
   }
 
   private cellScore(cell: CellInfo): number {
+    if (cell.threats.length > 0) return 0;
     const { h, v } = this.availableTargets(cell);
     // Humans weighted heavier — clusters of them are the main food source
     return h * 10 + v * 3;
@@ -195,26 +295,60 @@ export class Hunter {
 
   async tick(state: PageState): Promise<void> {
     const { x, y } = state.position;
+    if (state.coins !== null) metrics.coins.set(state.coins);
+
     const drained = this.drainedAt(x, y);
     const current = state.grid.get(`${x},${y}`);
 
-    // 1. Drink available targets in current cell
+    // 1. Drink available targets in current cell (humans prioritized, vampires always drunk)
     const available = current?.drinkTargets.filter(t => !this.isDrained(drained, t)) ?? [];
     if (available.length) {
       await this.drinkAll(state);
       return;
     }
 
-    // 2. Fight hunters
-    await this.fightAll(state);
+    // 2. Bank coins if carrying more than BANK_THRESHOLD
+    if (state.coins !== null && state.coins > BANK_THRESHOLD) {
+      if (state.bankForm) {
+        this.log(`Banking ${state.coins} coins at ${locationName(x, y)}`);
+        await this.bot.deposit(state.bankForm, state.coins, state.zToken);
+        metrics.coinsBanked.inc(state.coins);
+        metrics.coins.set(0);
+        return;
+      }
+      const bank = nearestBank(x, y);
+      const step = this.stepToward(x, y, bank.x, bank.y);
+      const safe = this.pickSafeMove(state, step.x, step.y);
+      this.log(
+        `Coins=${state.coins} > ${BANK_THRESHOLD} — heading to bank at ${locationName(bank.x, bank.y)} via ${locationName(safe.x, safe.y)}`,
+      );
+      const next = await this.bot.move(safe.x, safe.y);
+      metrics.movesTotal.inc();
+      if (next.position.x !== x || next.position.y !== y) {
+        metrics.posX.set(next.position.x);
+        metrics.posY.set(next.position.y);
+        metrics.ap.set(next.ap);
+        metrics.apEta.set(Math.max(0, (next.maxAp - next.ap) * AP_SECS_PER_TICK));
+      }
+      return;
+    }
 
-    // 3. Move directly toward highest-scoring adjacent cell (most humans, then vampires)
+    // 3. Avoid hunters/paladins/werewolves by default (only fight if FIGHT_HUNTERS=true)
+    if (FIGHT_HUNTERS) {
+      await this.fightAll(state);
+    }
+
+    // 4. Move directly toward highest-scoring safe adjacent cell (most humans, then vampires)
     this.logGrid(state);
     const target = this.findBestAdjacentTarget(state, x, y);
     if (target) {
       const { h: avH, v: avV } = this.availableTargets(target);
       const tx = target.coord.x,
         ty = target.coord.y;
+      if (avH > 0) {
+        this.momentumDir = { dx: Math.sign(tx - x), dy: Math.sign(ty - y) };
+        this.momentumLeft = 5;
+      }
       this.log(`Best target ${locationName(tx, ty)} [${avH}h/${avV}v] — moving there`);
       const next = await this.bot.move(tx, ty);
       metrics.movesTotal.inc();
@@ -229,16 +363,32 @@ export class Hunter {
       return;
     }
 
-    // 4. Sweep diagonally NE/SE/NW/SW
-    const { x: nx, y: ny } = this.nextSweepPos(x, y);
+    // 5. Continue in last human-discovery direction if momentum remains, else spiral/sweep
+    let rawNext: { x: number; y: number };
+    if (this.momentumDir && this.momentumLeft > 0) {
+      this.momentumLeft--;
+      const mx = Math.max(1, Math.min(MAP_SIZE, x + this.momentumDir.dx));
+      const my = Math.max(1, Math.min(MAP_SIZE, y + this.momentumDir.dy));
+      if (mx === x && my === y) {
+        this.momentumLeft = 0;
+        rawNext = SWEEP_MODE === 'spiral' ? this.nextSpiralPos(x, y) : this.nextSweepPos(x, y);
+      } else {
+        rawNext = { x: mx, y: my };
+      }
+    } else {
+      rawNext = SWEEP_MODE === 'spiral' ? this.nextSpiralPos(x, y) : this.nextSweepPos(x, y);
+    }
+
+    const { x: nx, y: ny } = this.pickSafeMove(state, rawNext.x, rawNext.y);
     this.log(`Sweeping → ${locationName(nx, ny)}  AP=${state.ap}`);
     const next = await this.bot.move(nx, ny);
     metrics.movesTotal.inc();
 
     if (next.position.x === x && next.position.y === y) {
-      // Move rejected by server (City Limits) — reverse x direction
+      // Move rejected by server (City Limits) — reverse x direction & clear momentum
       this.log(`Hit city edge at ${locationName(x, y)} — reversing direction`);
       this.dirX *= -1;
+      this.momentumLeft = 0;
     } else {
       metrics.posX.set(next.position.x);
       metrics.posY.set(next.position.y);
