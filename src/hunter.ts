@@ -12,6 +12,8 @@ import {
   SINGLE_RUN,
   SWEEP_DELAY_MS,
   SWEEP_MODE,
+  MIN_AP_TO_HUNT,
+  AP_CHECK_INTERVAL_SECS,
 } from './config.js';
 
 // Sentinel stored in a cell's drained-set once every human there is dry. Humans
@@ -205,24 +207,40 @@ export class Hunter {
     }
   }
 
+  private targetAp(maxAp: number): number {
+    return MIN_AP_TO_HUNT > 0 ? Math.min(MIN_AP_TO_HUNT, maxAp) : maxAp;
+  }
+
   async waitForFullAp(): Promise<void> {
     metrics.hunting.set(0);
     while (true) {
-      const state = await this.bot.fetchPage();
+      let state = await this.bot.fetchPage();
+      if (!state.loggedIn) {
+        this.log('Session expired while waiting for AP — re-authenticating');
+        if (!(await this.bot.login())) {
+          this.log('Re-login failed while waiting for AP, retrying in 5m');
+          await sleep(300_000);
+          continue;
+        }
+        state = await this.bot.fetchPage();
+      }
       const { ap, maxAp } = state;
+      const goal = this.targetAp(maxAp);
       metrics.ap.set(ap);
       metrics.apMax.set(maxAp);
-      if (ap >= maxAp) {
+      if (ap >= goal) {
         metrics.apEta.set(0);
-        this.log(`AP full (${ap}/${maxAp})`);
+        this.log(`AP ready (${ap}/${maxAp}, target ${goal})`);
         return;
       }
-      const needed = maxAp - ap;
-      const waitSecs = needed * AP_SECS_PER_TICK;
+      const remainingSecs = (goal - ap) * AP_SECS_PER_TICK;
+      const waitSecs = Math.min(remainingSecs, AP_CHECK_INTERVAL_SECS);
       const wakeTime = new Date(Date.now() + waitSecs * 1000).toTimeString().slice(0, 5);
-      this.log(`AP ${ap}/${maxAp} — sleeping ${needed * 15}m (until ~${wakeTime})`);
-      metrics.apEta.set(waitSecs);
-      await this.sleepUpdatingMetrics(waitSecs, ap, maxAp);
+      this.log(
+        `AP ${ap}/${maxAp} (target ${goal}) — sleeping ${Math.round(waitSecs / 60)}m (until ~${wakeTime})`,
+      );
+      metrics.apEta.set(remainingSecs);
+      await this.sleepUpdatingMetrics(waitSecs, ap, goal);
     }
   }
 
@@ -411,12 +429,15 @@ export class Hunter {
           }
           state = await this.bot.fetchPage();
         }
+        const goal = this.targetAp(state.maxAp);
         metrics.ap.set(state.ap);
         metrics.apMax.set(state.maxAp);
-        if (state.ap < state.maxAp) {
-          metrics.apEta.set((state.maxAp - state.ap) * AP_SECS_PER_TICK);
+        if (state.ap < goal) {
+          metrics.apEta.set((goal - state.ap) * AP_SECS_PER_TICK);
           metrics.hunting.set(0);
-          this.log(`AP ${state.ap}/${state.maxAp} not full — exiting (single-run mode)`);
+          this.log(
+            `AP ${state.ap}/${state.maxAp} below target ${goal} — exiting (single-run mode)`,
+          );
           return;
         }
         metrics.apEta.set(0);
@@ -460,10 +481,8 @@ export class Hunter {
           this.log('AP exhausted — done (single-run mode)');
           return;
         }
-        const waitSecs = maxAp * AP_SECS_PER_TICK;
-        const wake = new Date(Date.now() + waitSecs * 1000).toTimeString().slice(0, 5);
-        this.log(`AP exhausted — sleeping until full (~${wake})`);
-        await this.sleepUpdatingMetrics(waitSecs, 0, maxAp);
+        this.log('AP exhausted — waiting for next hunt threshold');
+        await this.waitForFullAp();
         metrics.hunting.set(1);
         metrics.sessionPints.set(0);
         metrics.sessionHumans.set(0);

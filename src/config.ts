@@ -20,3 +20,5 @@ export const SWEEP_DELAY_MS = Math.max(3000, parseFloat(process.env.SWEEP_DELAY 
 export const BANK_THRESHOLD = parseInt(process.env.BANK_THRESHOLD ?? '2000', 10);
 export const FIGHT_HUNTERS = (process.env.FIGHT_HUNTERS ?? 'false') === 'true';
 export const SWEEP_MODE = (process.env.SWEEP_MODE ?? 'spiral') as 'spiral' | 'diagonal';
+export const MIN_AP_TO_HUNT = parseInt(process.env.MIN_AP_TO_HUNT ?? '85', 10);
+export const AP_CHECK_INTERVAL_SECS = parseInt(process.env.AP_CHECK_INTERVAL_SECS ?? '14400', 10);
