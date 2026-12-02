@@ -400,7 +400,30 @@ export class Hunter {
   }
 
   async run(waitForFull: boolean): Promise<void> {
-    if (waitForFull) await this.waitForFullAp();
+    if (waitForFull) {
+      if (SINGLE_RUN) {
+        let state = await this.bot.fetchPage();
+        if (!state.loggedIn) {
+          this.log('Session expired — re-authenticating');
+          if (!(await this.bot.login())) {
+            this.log('Re-login failed, stopping');
+            return;
+          }
+          state = await this.bot.fetchPage();
+        }
+        metrics.ap.set(state.ap);
+        metrics.apMax.set(state.maxAp);
+        if (state.ap < state.maxAp) {
+          metrics.apEta.set((state.maxAp - state.ap) * AP_SECS_PER_TICK);
+          metrics.hunting.set(0);
+          this.log(`AP ${state.ap}/${state.maxAp} not full — exiting (single-run mode)`);
+          return;
+        }
+        metrics.apEta.set(0);
+      } else {
+        await this.waitForFullAp();
+      }
+    }
 
     metrics.sessionPints.set(0);
     metrics.sessionHumans.set(0);
