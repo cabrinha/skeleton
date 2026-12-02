@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Hunter, HUMANS_DRAINED, coordQuadrant, coordRing } from '../src/hunter.js';
 import { nearestBank } from '../src/banks.js';
 import type { Bot } from '../src/bot.js';
@@ -171,5 +171,28 @@ describe('coord helpers & nearestBank', () => {
     expect(bank.y).toBeGreaterThanOrEqual(1);
     const dist = Math.max(Math.abs(bank.x - 174), Math.abs(bank.y - 27));
     expect(dist).toBeLessThanOrEqual(25);
+  });
+});
+
+describe('single-run waitForFull behavior', () => {
+  it('exits immediately when SINGLE_RUN=true and AP is below maxAp', async () => {
+    vi.stubEnv('SINGLE_RUN', 'true');
+    vi.resetModules();
+    const { Hunter: FreshHunter } = await import('../src/hunter.js');
+    const fetchPage = vi.fn().mockResolvedValue({
+      loggedIn: true,
+      ap: 48,
+      maxAp: 90,
+      coins: 0,
+      position: { x: 100, y: 100 },
+      zToken: null,
+      bankForm: null,
+      grid: new Map(),
+    });
+    const h = new FreshHunter({ fetchPage } as unknown as Bot);
+    await h.run(true);
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+    vi.unstubAllEnvs();
+    vi.resetModules();
   });
 });
