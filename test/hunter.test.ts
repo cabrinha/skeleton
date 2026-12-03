@@ -195,4 +195,25 @@ describe('single-run waitForFull behavior', () => {
     vi.unstubAllEnvs();
     vi.resetModules();
   });
+
+  it('starts hunting when AP reaches MIN_AP_TO_HUNT', async () => {
+    vi.stubEnv('MIN_AP_TO_HUNT', '85');
+    vi.resetModules();
+    const { Hunter: FreshHunter } = await import('../src/hunter.js');
+    const fetchPage = vi.fn().mockResolvedValue({
+      loggedIn: true,
+      ap: 85,
+      maxAp: 90,
+      coins: 0,
+      position: { x: 100, y: 100 },
+      zToken: null,
+      bankForm: null,
+      grid: new Map(),
+    });
+    const h = new FreshHunter({ fetchPage } as unknown as Bot);
+    await h.waitForFullAp();
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
 });
