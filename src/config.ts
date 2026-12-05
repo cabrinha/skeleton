@@ -17,7 +17,12 @@ export const VAMPIRE_COOKIE_IP = process.env.VAMPIRE_COOKIE_IP;
 export const WAIT_FOR_FULL_AP = (process.env.WAIT_FOR_FULL_AP ?? 'true') === 'true';
 export const SINGLE_RUN = (process.env.SINGLE_RUN ?? 'false') === 'true';
 export const SWEEP_DELAY_MS = Math.max(3000, parseFloat(process.env.SWEEP_DELAY ?? '3') * 1000);
-export const BANK_THRESHOLD = parseInt(process.env.BANK_THRESHOLD ?? '2000', 10);
+export const BOT_MODE = (process.env.BOT_MODE ?? 'hunt') as 'hunt' | 'thief';
+export const BANK_THRESHOLD = parseInt(
+  process.env.BANK_THRESHOLD ?? (BOT_MODE === 'thief' ? '5000' : '2000'),
+  10,
+);
+export const THIEF_MIN_BANK_SCORE = parseFloat(process.env.THIEF_MIN_BANK_SCORE ?? '0.035');
 export const FIGHT_HUNTERS = (process.env.FIGHT_HUNTERS ?? 'false') === 'true';
 export const SWEEP_MODE = (process.env.SWEEP_MODE ?? 'spiral') as 'spiral' | 'diagonal';
 export const MIN_AP_TO_HUNT = parseInt(process.env.MIN_AP_TO_HUNT ?? '85', 10);

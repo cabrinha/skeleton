@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { Hunter, HUMANS_DRAINED, coordQuadrant, coordRing } from '../src/hunter.js';
-import { nearestBank } from '../src/banks.js';
+import { nearestBank, bankDistanceScore, nearestHighScoreCoord } from 'ravenblack';
 import type { Bot } from '../src/bot.js';
 import type { CellInfo, DrinkTarget, PageState } from '../src/parser.js';
 
@@ -35,6 +35,7 @@ function cell(
     vampires,
     humans,
     drinkTargets: [],
+    robTargets: [],
     hunters: threats.filter(
       t => !t.toLowerCase().includes('paladin') && !t.toLowerCase().includes('werewolf'),
     ),
@@ -213,6 +214,79 @@ describe('single-run waitForFull behavior', () => {
     const h = new FreshHunter({ fetchPage } as unknown as Bot);
     await h.waitForFullAp();
     expect(fetchPage).toHaveBeenCalledTimes(1);
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+});
+
+describe('thief mode', () => {
+  it('computes bankDistanceScore=0 at a bank and finds high-score zones', () => {
+    expect(bankDistanceScore(3, 165)).toBe(0);
+    const zone = nearestHighScoreCoord(3, 165, 0.035);
+    expect(bankDistanceScore(zone.x, zone.y)).toBeGreaterThanOrEqual(0.035);
+  });
+
+  it('robs rich vampires first, skips humans and drinking, and banks above 5000', async () => {
+    vi.stubEnv('BOT_MODE', 'thief');
+    vi.resetModules();
+    const { Hunter: ThiefHunter } = await import('../src/hunter.js');
+    const { BANK_THRESHOLD } = await import('../src/config.js');
+    expect(BANK_THRESHOLD).toBe(5000);
+
+    const grid = new Map<string, CellInfo>();
+    grid.set('100,100', {
+      ...cell(100, 100, ['Human'], ['PoorVamp', 'RichVamp']),
+      isCurrent: true,
+      drinkTargets: [{ name: 'Human(0|0)', method: 'post', params: { action: 'drink', t: '0|0' } }],
+      robTargets: [
+        {
+          name: 'PoorVamp',
+          action: 'rob',
+          method: 'get',
+          params: { target: 'PoorVamp' },
+          isRich: false,
+        },
+        {
+          name: 'RichVamp',
+          action: 'rob',
+          method: 'get',
+          params: { target: 'RichVamp' },
+          isRich: true,
+        },
+      ],
+    });
+
+    const emptyState: PageState = {
+      loggedIn: true,
+      ap: 80,
+      maxAp: 90,
+      coins: 1500,
+      position: { x: 100, y: 100 },
+      zToken: '1',
+      bankForm: null,
+      grid: new Map([['100,100', { ...cell(100, 100, ['Human'], []), isCurrent: true }]]),
+    };
+
+    const rob = vi.fn().mockResolvedValue({ state: emptyState, coins: 1500 });
+    const drink = vi.fn();
+    const deposit = vi.fn().mockResolvedValue(emptyState);
+    const h = new ThiefHunter({ rob, drink, deposit } as unknown as Bot);
+
+    await h.tick({
+      ...emptyState,
+      coins: 0,
+      grid,
+    });
+
+    expect(drink).not.toHaveBeenCalled();
+    expect(rob).toHaveBeenCalledTimes(1);
+    expect(rob.mock.calls[0][0].name).toBe('RichVamp');
+
+    // Above 5000 coins at a bank cell -> deposits
+    const bankForm = { action: 'deposit', amountField: 'amount', params: { action: 'deposit' } };
+    await h.tick({ ...emptyState, coins: 5200, bankForm });
+    expect(deposit).toHaveBeenCalledWith(bankForm, 5200, '1');
+
     vi.unstubAllEnvs();
     vi.resetModules();
   });

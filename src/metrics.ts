@@ -36,6 +36,26 @@ export const metrics = {
     help: 'Total coins deposited at banks',
     registers: [registry],
   }),
+  robsTotal: new Counter({
+    name: 'skeleton_robs_total',
+    help: 'Vampires robbed',
+    registers: [registry],
+  }),
+  richRobsTotal: new Counter({
+    name: 'skeleton_rich_robs_total',
+    help: 'Rich (yellow-highlighted) vampires robbed',
+    registers: [registry],
+  }),
+  coinsStolenTotal: new Counter({
+    name: 'skeleton_coins_stolen_total',
+    help: 'Total coins stolen by robbing',
+    registers: [registry],
+  }),
+  sessionCoinsStolen: new Gauge({
+    name: 'skeleton_session_coins_stolen',
+    help: 'Coins stolen this session',
+    registers: [registry],
+  }),
   huntersEncountered: new Counter({
     name: 'skeleton_hunters_encountered_total',
     help: 'Hunters encountered',
