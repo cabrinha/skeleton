@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { locationName } from '../src/location.js';
+import { locationName } from 'ravenblack';
 
 describe('locationName', () => {
   it('names an intersection (both coordinates odd)', () => {

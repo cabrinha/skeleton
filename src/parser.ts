@@ -11,6 +11,14 @@ export interface DrinkTarget {
   params: Record<string, string>;
 }
 
+export interface RobTarget {
+  name: string;
+  action: 'rob' | 'steal';
+  method: 'get' | 'post';
+  params: Record<string, string>;
+  isRich: boolean;
+}
+
 export interface BankForm {
   action: string;
   amountField: string;
@@ -25,6 +33,7 @@ export interface CellInfo {
   vampires: string[];
   humans: string[];
   drinkTargets: DrinkTarget[];
+  robTargets: RobTarget[];
   hunters: string[];
   threats: string[];
 }
@@ -238,6 +247,61 @@ export function parsePage(html: string, selfName: string): PageState {
       }
     });
 
+    // Rob / Steal targets (GET links or POST forms; .rich / yellow = carrying many coins)
+    const robTargets: RobTarget[] = [];
+    const seenRob = new Set<string>();
+    const hasRichHighlight = ($el: ReturnType<typeof $>): boolean => {
+      if ($el.hasClass('rich') || $el.find('.rich').length > 0 || $el.closest('.rich').length > 0) {
+        return true;
+      }
+      const style = ($el.attr('style') ?? '') + ' ' + ($el.find('[style]').attr('style') ?? '');
+      return /yellow|#ffff44|#ff0\b/i.test(style);
+    };
+
+    $td.find('a[href*="action=rob"], a[href*="action=steal"]').each((_, el) => {
+      const $el = $(el);
+      const href = $el.attr('href') ?? '';
+      const am = href.match(/action=(rob|steal)/i);
+      const tm = href.match(/target=([^&\s]+)/);
+      if (!am || !tm) return;
+      const action = am[1].toLowerCase() as 'rob' | 'steal';
+      const name = decodeURIComponent(tm[1].replace(/\+/g, ' '));
+      if (!seenRob.has(name)) {
+        robTargets.push({
+          name,
+          action,
+          method: 'get',
+          params: { target: name },
+          isRich: hasRichHighlight($el),
+        });
+        seenRob.add(name);
+      }
+    });
+
+    $td.find('form').each((_, form) => {
+      const $form = $(form);
+      const actionRaw = ($form.find('input[name="action"]').val() as string | undefined) ?? '';
+      if (!/^(rob|steal)$/i.test(actionRaw)) return;
+      const action = actionRaw.toLowerCase() as 'rob' | 'steal';
+      const name = ($form.find('input[name="target"]').val() as string | undefined) ?? '';
+      if (!name || seenRob.has(name)) return;
+      const params: Record<string, string> = {};
+      $form.find('input[name]').each((__, inp) => {
+        const $inp = $(inp);
+        const k = $inp.attr('name');
+        if (k) params[k] = ($inp.val() as string | undefined) ?? '';
+      });
+      robTargets.push({
+        name,
+        action,
+        method: 'post',
+        params,
+        isRich:
+          hasRichHighlight($form) || hasRichHighlight($form.find('input[type="submit"], button')),
+      });
+      seenRob.add(name);
+    });
+
     // Hunters: fight/attack/kill links
     const hunters: string[] = [];
     $td.find('a[href]').each((_, el) => {
@@ -290,6 +354,7 @@ export function parsePage(html: string, selfName: string): PageState {
       vampires,
       humans,
       drinkTargets,
+      robTargets,
       hunters,
       threats,
     });
@@ -303,6 +368,17 @@ export function parsePints(html: string): number {
     if (/have drunk/i.test(line)) continue;
     const m = line.match(/(\d+)\s+pint/i);
     if (m) return parseInt(m[1], 10);
+  }
+  return 0;
+}
+
+export function parseCoinsDelta(html: string): number {
+  for (const line of html.split(/\n|<br\s*\/?>/i)) {
+    if (/\bCoins?:/i.test(line) || /You have\s+\d[\d,]*\s+coins?/i.test(line)) continue;
+    const m =
+      line.match(/(?:stole|robbed[^0-9]*|took|got|gain(?:ed)?)\s+(\d[\d,]*)\s+coins?/i) ??
+      line.match(/(\d[\d,]*)\s+coins?\s+(?:stolen|taken)/i);
+    if (m) return parseInt(m[1].replace(/,/g, ''), 10);
   }
   return 0;
 }

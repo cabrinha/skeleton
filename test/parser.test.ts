@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parsePage, parsePints } from '../src/parser.js';
+import { parsePage, parsePints, parseCoinsDelta } from '../src/parser.js';
 
 // Minimal move-form cell (an adjacent, walkable square at x,y).
 function moveCell(x: number, y: number, inner = ''): string {
@@ -166,5 +166,49 @@ describe('coins, bankForm, and threats', () => {
     expect(state.grid.get('11,10')?.threats).toEqual(
       expect.arrayContaining(['Van Helsing', 'Werewolf']),
     );
+  });
+
+  it('parses rob links and detects yellow .rich highlight', () => {
+    const html = `
+      <div style="border: 1px solid">
+        Action Points: 50 / 90
+        <table><tr>
+          <td>
+            <b>Self</b>
+            <a href="?action=viewvamp&viewvamp=PoorVamp">PoorVamp</a>
+            <a href="?action=rob&target=PoorVamp&z=99">rob</a>
+            <a href="?action=viewvamp&viewvamp=RichVamp">RichVamp</a>
+            <a class="rich" href="?action=rob&target=RichVamp&z=99">rob</a>
+          </td>
+          ${moveCell(11, 10)}
+        </tr></table>
+      </div>
+    `;
+    const state = parsePage(html, 'Self');
+    expect(state.grid.get('10,10')?.robTargets).toEqual([
+      {
+        name: 'PoorVamp',
+        action: 'rob',
+        method: 'get',
+        params: { target: 'PoorVamp' },
+        isRich: false,
+      },
+      {
+        name: 'RichVamp',
+        action: 'rob',
+        method: 'get',
+        params: { target: 'RichVamp' },
+        isRich: true,
+      },
+    ]);
+  });
+
+  it('parses stolen coins delta while ignoring status coin balance', () => {
+    const html = `
+      Coins: 5,400<br>
+      You stole 1,250 coins from RichVamp!
+    `;
+    expect(parseCoinsDelta(html)).toBe(1250);
+    expect(parseCoinsDelta('Coins: 5,400<br>You failed to rob anyone.')).toBe(0);
   });
 });

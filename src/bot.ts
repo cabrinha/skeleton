@@ -2,8 +2,10 @@ import { Session } from './session.js';
 import {
   parsePage,
   parsePints,
+  parseCoinsDelta,
   type PageState,
   type DrinkTarget,
+  type RobTarget,
   type BankForm,
 } from './parser.js';
 import { VAMPIRE_NAME, VAMPIRE_PASS } from './config.js';
@@ -101,6 +103,30 @@ export class Bot {
     const state = parsePage(html, this.name);
     this.lastState = state;
     return { state, pints: parsePints(html) };
+  }
+
+  async rob(
+    target: RobTarget,
+    zToken: string | null,
+  ): Promise<{ state: PageState; coins: number }> {
+    const send = () => {
+      if (target.method === 'get') {
+        const params: Record<string, string> = { action: target.action, ...target.params };
+        if (zToken) params['z'] = zToken;
+        return this.session.get(params);
+      }
+      const fields: Record<string, string> = { action: target.action, ...target.params };
+      if (zToken && !('z' in fields)) fields['z'] = zToken;
+      return this.session.post(fields);
+    };
+    let html = await send();
+    if (html.includes('anti_robot')) {
+      await this.session.solveAntibot(html);
+      html = await send();
+    }
+    const state = parsePage(html, this.name);
+    this.lastState = state;
+    return { state, coins: parseCoinsDelta(html) };
   }
 
   async fight(targetName: string, zToken: string | null): Promise<PageState> {

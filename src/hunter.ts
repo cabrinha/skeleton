@@ -2,16 +2,17 @@ import { Bot } from './bot.js';
 import { type PageState, type CellInfo, type DrinkTarget } from './parser.js';
 import { metrics } from './metrics.js';
 import { logEvent } from './db.js';
-import { locationName } from './location.js';
-import { nearestBank } from './banks.js';
+import { locationName, nearestBank, bankDistanceScore, nearestHighScoreCoord } from 'ravenblack';
 import {
   AP_SECS_PER_TICK,
   BANK_THRESHOLD,
+  BOT_MODE,
   FIGHT_HUNTERS,
   MAP_SIZE,
   SINGLE_RUN,
   SWEEP_DELAY_MS,
   SWEEP_MODE,
+  THIEF_MIN_BANK_SCORE,
   MIN_AP_TO_HUNT,
   AP_CHECK_INTERVAL_SECS,
 } from './config.js';
@@ -39,6 +40,8 @@ export class Hunter {
   private dirX = 1; // +1 = east, -1 = west
   private dirY = -1; // -1 = NE (y decreasing), +1 = SE (y increasing)
   private drained = new Map<string, Set<string>>(); // "x,y" → drained vampire names + HUMANS_DRAINED
+  private robbed = new Map<string, Set<string>>(); // "x,y" → robbed vampire names
+  private prevPos: { x: number; y: number } | null = null;
   private momentumDir: { dx: number; dy: number } | null = null;
   private momentumLeft = 0;
   private spiralDirs = [
@@ -63,6 +66,12 @@ export class Hunter {
     const key = `${x},${y}`;
     if (!this.drained.has(key)) this.drained.set(key, new Set());
     return this.drained.get(key)!;
+  }
+
+  private robbedAt(x: number, y: number): Set<string> {
+    const key = `${x},${y}`;
+    if (!this.robbed.has(key)) this.robbed.set(key, new Set());
+    return this.robbed.get(key)!;
   }
 
   private nextSweepPos(x: number, y: number): { x: number; y: number } {
@@ -190,6 +199,58 @@ export class Hunter {
     }
   }
 
+  private async robAll(state: PageState): Promise<void> {
+    let cur = state;
+    const { x, y } = cur.position; // robbing never moves us
+    const robbed = this.robbedAt(x, y);
+    const key = `${x},${y}`;
+
+    for (let i = 0; i < 30; i++) {
+      const cell = cur.grid.get(key);
+      if (!cell) return;
+
+      const available = cell.robTargets
+        .filter(t => !robbed.has(t.name))
+        // Prioritize yellow-highlighted (.rich) targets first
+        .sort((a, b) => Number(b.isRich) - Number(a.isRich));
+      const target = available[0];
+      if (!target) return;
+
+      const richTag = target.isRich ? ' [RICH]' : '';
+      this.log(`Robbing '${target.name}'${richTag} at ${locationName(x, y)}`);
+      const prevCoins = cur.coins;
+      const { state: next, coins } = await this.bot.rob(target, cur.zToken);
+      cur = next;
+      robbed.add(target.name);
+
+      const delta =
+        prevCoins !== null && next.coins !== null ? Math.max(coins, next.coins - prevCoins) : coins;
+      metrics.robsTotal.inc();
+      if (target.isRich) metrics.richRobsTotal.inc();
+      if (delta > 0) {
+        metrics.coinsStolenTotal.inc(delta);
+        metrics.sessionCoinsStolen.inc(delta);
+      }
+      if (next.coins !== null) metrics.coins.set(next.coins);
+      this.log(`  → stole ${delta} coin(s)`);
+      await logEvent('rob', {
+        target: target.name,
+        pos: { x, y },
+        ap: next.ap,
+      });
+      metrics.ap.set(next.ap);
+      metrics.apEta.set(Math.max(0, (next.maxAp - next.ap) * AP_SECS_PER_TICK));
+    }
+  }
+
+  private async actOnCurrentCell(state: PageState): Promise<void> {
+    if (BOT_MODE === 'thief') {
+      await this.robAll(state);
+    } else {
+      await this.drinkAll(state);
+    }
+  }
+
   private async fightAll(state: PageState): Promise<void> {
     const cell = state.grid.get(`${state.position.x},${state.position.y}`);
     if (!cell?.hunters.length) return;
@@ -260,8 +321,13 @@ export class Hunter {
     }
   }
 
-  // Count of still-drinkable humans / vampires in a cell, given what we've drained.
+  // Count of still-actionable humans / vampires in a cell.
   private availableTargets(cell: CellInfo): { h: number; v: number } {
+    if (BOT_MODE === 'thief') {
+      const rb = this.robbedAt(cell.coord.x, cell.coord.y);
+      const v = cell.vampires.filter(n => !rb.has(n)).length;
+      return { h: 0, v };
+    }
     const cd = this.drainedAt(cell.coord.x, cell.coord.y);
     // Humans can't be deduped by name (all "Human"); once the cell is drained the
     // sentinel zeroes them out, otherwise every visible human still counts.
@@ -273,8 +339,47 @@ export class Hunter {
   private cellScore(cell: CellInfo): number {
     if (cell.threats.length > 0) return 0;
     const { h, v } = this.availableTargets(cell);
+    if (BOT_MODE === 'thief') {
+      if (v === 0) return 0;
+      return v * 10 + bankDistanceScore(cell.coord.x, cell.coord.y) * 10;
+    }
     // Humans weighted heavier — clusters of them are the main food source
     return h * 10 + v * 3;
+  }
+
+  private nextThiefSweepPos(state: PageState, x: number, y: number): { x: number; y: number } {
+    if (bankDistanceScore(x, y) < THIEF_MIN_BANK_SCORE) {
+      const zone = nearestHighScoreCoord(x, y, THIEF_MIN_BANK_SCORE);
+      return this.stepToward(x, y, zone.x, zone.y);
+    }
+
+    const rawSweep = SWEEP_MODE === 'spiral' ? this.nextSpiralPos(x, y) : this.nextSweepPos(x, y);
+    const sweepCell = state.grid.get(`${rawSweep.x},${rawSweep.y}`);
+    if (
+      bankDistanceScore(rawSweep.x, rawSweep.y) >= THIEF_MIN_BANK_SCORE &&
+      (!sweepCell || sweepCell.threats.length === 0)
+    ) {
+      return rawSweep;
+    }
+
+    // Stay inside the high-score bank-far zone: pick the best safe adjacent square.
+    let best: { x: number; y: number } | null = null;
+    let bestScore = -1;
+    for (const cell of state.grid.values()) {
+      if (cell.isCurrent || cell.threats.length > 0) continue;
+      const cx = cell.coord.x,
+        cy = cell.coord.y;
+      const bScore = bankDistanceScore(cx, cy);
+      if (bScore < THIEF_MIN_BANK_SCORE) continue;
+      const isPrev = this.prevPos && this.prevPos.x === cx && this.prevPos.y === cy;
+      const isDiag = cx !== x && cy !== y;
+      const score = bScore + (isDiag ? 0.005 : 0) - (isPrev ? 0.1 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        best = { x: cx, y: cy };
+      }
+    }
+    return best ?? rawSweep;
   }
 
   private logGrid(state: PageState): void {
@@ -315,14 +420,23 @@ export class Hunter {
     const { x, y } = state.position;
     if (state.coins !== null) metrics.coins.set(state.coins);
 
-    const drained = this.drainedAt(x, y);
     const current = state.grid.get(`${x},${y}`);
 
-    // 1. Drink available targets in current cell (humans prioritized, vampires always drunk)
-    const available = current?.drinkTargets.filter(t => !this.isDrained(drained, t)) ?? [];
-    if (available.length) {
-      await this.drinkAll(state);
-      return;
+    // 1. Act on available targets in current cell (rob in thief mode, drink in hunt mode)
+    if (BOT_MODE === 'thief') {
+      const robbed = this.robbedAt(x, y);
+      const availableRobs = current?.robTargets.filter(t => !robbed.has(t.name)) ?? [];
+      if (availableRobs.length) {
+        await this.robAll(state);
+        return;
+      }
+    } else {
+      const drained = this.drainedAt(x, y);
+      const available = current?.drinkTargets.filter(t => !this.isDrained(drained, t)) ?? [];
+      if (available.length) {
+        await this.drinkAll(state);
+        return;
+      }
     }
 
     // 2. Bank coins if carrying more than BANK_THRESHOLD
@@ -371,19 +485,22 @@ export class Hunter {
       const next = await this.bot.move(tx, ty);
       metrics.movesTotal.inc();
       if (next.position.x !== x || next.position.y !== y) {
+        this.prevPos = { x, y };
         metrics.posX.set(next.position.x);
         metrics.posY.set(next.position.y);
         metrics.ap.set(next.ap);
         metrics.apEta.set(Math.max(0, (next.maxAp - next.ap) * AP_SECS_PER_TICK));
         this.logGrid(next);
-        await this.drinkAll(next);
+        await this.actOnCurrentCell(next);
       }
       return;
     }
 
     // 5. Continue in last human-discovery direction if momentum remains, else spiral/sweep
     let rawNext: { x: number; y: number };
-    if (this.momentumDir && this.momentumLeft > 0) {
+    if (BOT_MODE === 'thief') {
+      rawNext = this.nextThiefSweepPos(state, x, y);
+    } else if (this.momentumDir && this.momentumLeft > 0) {
       this.momentumLeft--;
       const mx = Math.max(1, Math.min(MAP_SIZE, x + this.momentumDir.dx));
       const my = Math.max(1, Math.min(MAP_SIZE, y + this.momentumDir.dy));
@@ -408,12 +525,13 @@ export class Hunter {
       this.dirX *= -1;
       this.momentumLeft = 0;
     } else {
+      this.prevPos = { x, y };
       metrics.posX.set(next.position.x);
       metrics.posY.set(next.position.y);
       metrics.ap.set(next.ap);
       metrics.apEta.set(Math.max(0, (next.maxAp - next.ap) * AP_SECS_PER_TICK));
       this.logGrid(next);
-      await this.drinkAll(next);
+      await this.actOnCurrentCell(next);
     }
   }
 
@@ -448,8 +566,9 @@ export class Hunter {
 
     metrics.sessionPints.set(0);
     metrics.sessionHumans.set(0);
+    metrics.sessionCoinsStolen.set(0);
     metrics.hunting.set(1);
-    this.log('Hunt started');
+    this.log(`${BOT_MODE === 'thief' ? 'Thief' : 'Hunt'} started`);
 
     while (true) {
       const state = await this.bot.fetchPage();
@@ -486,6 +605,7 @@ export class Hunter {
         metrics.hunting.set(1);
         metrics.sessionPints.set(0);
         metrics.sessionHumans.set(0);
+        metrics.sessionCoinsStolen.set(0);
         continue;
       }
 
