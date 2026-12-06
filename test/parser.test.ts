@@ -203,6 +203,66 @@ describe('coins, bankForm, and threats', () => {
     ]);
   });
 
+  it('parses Omnibank transaction form with Deposit/Withdraw select and forces Deposit', () => {
+    const html = `
+      <div style="border: 1px solid">
+        Action Points: 50 / 90
+        Welcome to Omnibank. Your account has 536487 coins in it.
+        <form action="blood.pl" method="post">
+          <input type="hidden" name="action" value="bank">
+          <input type="hidden" name="z" value="999">
+          Make a transaction:
+          <select name="transtype">
+            <option value="deposit">Deposit</option>
+            <option value="withdraw">Withdraw</option>
+          </select>
+          <input type="text" name="amount" value=""> coins.
+          <input type="submit" value="Do It">
+        </form>
+        (You have 2,916 coins)
+        <form action="blood.pl" method="post">
+          <input type="hidden" name="action" value="bank">
+          Deposit <input type="text" name="qty" value=""> x
+          <select name="item"><option value="1">Scroll of Turning (110)</option></select>
+          <input type="submit" value="Deposit">
+        </form>
+        <table><tr>
+          ${moveCell(10, 9)}
+        </tr><tr>
+          <td><b>Self</b></td>
+          ${moveCell(11, 10)}
+        </tr></table>
+      </div>
+    `;
+    const state = parsePage(html, 'Self');
+    expect(state.coins).toBe(2916);
+    expect(state.bankForm).toEqual({
+      action: 'bank',
+      amountField: 'amount',
+      params: { action: 'bank', z: '999', transtype: 'deposit' },
+    });
+  });
+
+  it('refuses action="bank" form when no explicit Deposit option is found (never risks withdraw)', () => {
+    const html = `
+      <div style="border: 1px solid">
+        Action Points: 50 / 90
+        You have 3,000 coins.
+        <form action="blood.pl" method="post">
+          <input type="hidden" name="action" value="bank">
+          <input type="text" name="amount" value="">
+          <input type="submit" value="Do It">
+        </form>
+        <table><tr>
+          <td><b>Self</b></td>
+          ${moveCell(11, 10)}
+        </tr></table>
+      </div>
+    `;
+    const state = parsePage(html, 'Self');
+    expect(state.bankForm).toBeNull();
+  });
+
   it('parses stolen coins delta while ignoring status coin balance', () => {
     const html = `
       Coins: 5,400<br>

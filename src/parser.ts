@@ -86,26 +86,77 @@ export function parsePage(html: string, selfName: string): PageState {
       if (ap > 0 && coins !== null) return false;
     });
 
-  // Bank deposit form (present when standing on a $BANK$ cell)
+  // Bank deposit form (present when standing on a $BANK$ cell).
+  // Safety invariant: NEVER produce a form that could withdraw coins.
+  // Ravenblack's Omnibank uses <form> with action=bank and a <select> choosing
+  // Deposit vs Withdraw (plus a second form for the safety deposit box).
+  // We ONLY accept a bank form if we can positively select a "deposit" option
+  // (or if action="deposit" with no transaction-type <select>).
   let bankForm: BankForm | null = null;
   $('form').each((_, form) => {
     if (bankForm) return false;
     const $form = $(form);
     const actionVal = ($form.find('input[name="action"]').val() as string | undefined) ?? '';
     if (!/^(bank|deposit)$/i.test(actionVal)) return;
+
     const params: Record<string, string> = {};
     let amountField = 'amount';
-    $form.find('input[name]').each((__, inp) => {
+    let hasWithdrawSubmit = false;
+
+    $form.find('input').each((__, inp) => {
       const $inp = $(inp);
       const name = $inp.attr('name') ?? '';
-      if (!name) return;
       const type = ($inp.attr('type') ?? '').toLowerCase();
+      const val = ($inp.val() as string | undefined) ?? '';
+      if (type === 'submit' && /withdraw/i.test(val)) {
+        hasWithdrawSubmit = true;
+        return;
+      }
+      if (!name) return;
       if (type === 'text' || type === 'number' || /amount|coins|deposit/i.test(name)) {
         amountField = name;
-      } else {
-        params[name] = ($inp.val() as string | undefined) ?? '';
+      } else if (type !== 'submit' && type !== 'button') {
+        params[name] = val;
       }
     });
+    if (hasWithdrawSubmit) return;
+
+    // Inspect <select> elements — required for action="bank" so we explicitly
+    // send the Deposit option value and never fall back to Withdraw.
+    const selects = $form.find('select[name]');
+    let foundDepositSelect = false;
+    let hasNonDepositSelect = false;
+
+    selects.each((__, sel) => {
+      const $sel = $(sel);
+      const selName = $sel.attr('name') ?? '';
+      if (!selName) return;
+      let depositVal: string | null = null;
+      $sel.find('option').each((___, opt) => {
+        if (depositVal !== null) return false;
+        const $opt = $(opt);
+        const optVal = $opt.attr('value') ?? $opt.text().trim();
+        const optText = $opt.text().trim();
+        if (
+          (/^deposit$/i.test(optText) || /^deposit$/i.test(optVal)) &&
+          !/withdraw/i.test(optVal) &&
+          !/withdraw/i.test(optText)
+        ) {
+          depositVal = optVal;
+        }
+      });
+      if (depositVal !== null) {
+        params[selName] = depositVal;
+        foundDepositSelect = true;
+      } else {
+        // e.g. safety deposit box item selector — not the coin deposit form
+        hasNonDepositSelect = true;
+      }
+    });
+
+    if (hasNonDepositSelect) return;
+    if (/^bank$/i.test(actionVal) && !foundDepositSelect) return;
+
     bankForm = { action: actionVal, amountField, params };
   });
 

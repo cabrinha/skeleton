@@ -1,6 +1,19 @@
 import { describe, it, expect, vi } from 'vitest';
-import { Hunter, HUMANS_DRAINED, coordQuadrant, coordRing } from '../src/hunter.js';
-import { nearestBank, bankDistanceScore, nearestHighScoreCoord } from 'ravenblack';
+import {
+  Hunter,
+  HUMANS_DRAINED,
+  coordQuadrant,
+  coordRing,
+  isUnsafeSleepCoord,
+} from '../src/hunter.js';
+import {
+  BANKS,
+  TRANSIT_STATIONS,
+  BUILDINGS,
+  nearestBank,
+  bankDistanceScore,
+  nearestHighScoreCoord,
+} from 'ravenblack';
 import type { Bot } from '../src/bot.js';
 import type { CellInfo, DrinkTarget, PageState } from '../src/parser.js';
 
@@ -289,5 +302,117 @@ describe('thief mode', () => {
 
     vi.unstubAllEnvs();
     vi.resetModules();
+  });
+});
+
+describe('banking safety & safe sleep relocation', () => {
+  it('flags banks, transit stations, and pubs as unsafe sleep coordinates', () => {
+    const bank = BANKS[0];
+    const transit = TRANSIT_STATIONS[0];
+    const pub = BUILDINGS.find(b => b.type === 'pub')!;
+    expect(isUnsafeSleepCoord(bank.coordinate.x, bank.coordinate.y)).toBe(true);
+    expect(isUnsafeSleepCoord(transit.coordinate.x, transit.coordinate.y)).toBe(true);
+    expect(isUnsafeSleepCoord(pub.coordinate.x, pub.coordinate.y)).toBe(true);
+  });
+
+  it('relocates off a bank cell when AP=1 instead of banking or sleeping there', async () => {
+    const bank = BANKS[0];
+    const bx = bank.coordinate.x;
+    const by = bank.coordinate.y;
+    const safeX = bx + 1;
+    const safeY = by;
+    const grid = new Map<string, CellInfo>([
+      [`${bx},${by}`, { ...cell(bx, by, ['Human'], []), isCurrent: true }],
+      [`${safeX},${safeY}`, cell(safeX, safeY, [], [])],
+    ]);
+    const afterMove: PageState = {
+      loggedIn: true,
+      ap: 0,
+      maxAp: 90,
+      coins: 5000,
+      position: { x: safeX, y: safeY },
+      zToken: '1',
+      bankForm: null,
+      grid: new Map([[`${safeX},${safeY}`, { ...cell(safeX, safeY, [], []), isCurrent: true }]]),
+    };
+    const move = vi.fn().mockResolvedValue(afterMove);
+    const deposit = vi.fn();
+    const h = new Hunter({ move, deposit } as unknown as Bot);
+
+    await h.tick({
+      loggedIn: true,
+      ap: 1,
+      maxAp: 90,
+      coins: 5000,
+      position: { x: bx, y: by },
+      zToken: '1',
+      bankForm: { action: 'bank', amountField: 'amount', params: { action: 'bank', t: 'deposit' } },
+      grid,
+    });
+
+    expect(deposit).not.toHaveBeenCalled();
+    expect(move).toHaveBeenCalledTimes(1);
+    const [mx, my] = move.mock.calls[0] as [number, number];
+    expect(mx !== bx || my !== by).toBe(true);
+    expect(isUnsafeSleepCoord(mx, my)).toBe(false);
+  });
+
+  it('trips banking circuit breaker if deposit fails to reduce coins, and leaves the bank', async () => {
+    const bank = BANKS[0];
+    const bx = bank.coordinate.x;
+    const by = bank.coordinate.y;
+    const safeX = bx + 1;
+    const safeY = by;
+    const grid = new Map<string, CellInfo>([
+      [`${bx},${by}`, { ...cell(bx, by, [], []), isCurrent: true }],
+      [`${safeX},${safeY}`, cell(safeX, safeY, [], [])],
+    ]);
+    const bankForm = {
+      action: 'bank',
+      amountField: 'amount',
+      params: { action: 'bank', transtype: 'deposit' },
+    };
+    const badDepositResp: PageState = {
+      loggedIn: true,
+      ap: 40,
+      maxAp: 90,
+      coins: 5832, // increased instead of decreasing!
+      position: { x: bx, y: by },
+      zToken: '2',
+      bankForm,
+      grid,
+    };
+    const afterMove: PageState = {
+      ...badDepositResp,
+      ap: 39,
+      position: { x: safeX, y: safeY },
+      bankForm: null,
+    };
+    const deposit = vi.fn().mockResolvedValue(badDepositResp);
+    const move = vi.fn().mockResolvedValue(afterMove);
+    const h = new Hunter({ deposit, move } as unknown as Bot);
+
+    await h.tick({
+      loggedIn: true,
+      ap: 41,
+      maxAp: 90,
+      coins: 2916,
+      position: { x: bx, y: by },
+      zToken: '1',
+      bankForm,
+      grid,
+    });
+
+    expect(deposit).toHaveBeenCalledTimes(1);
+    expect(move).toHaveBeenCalledTimes(1);
+    const [mx, my] = move.mock.calls[0] as [number, number];
+    expect(mx !== bx || my !== by).toBe(true);
+    expect(isUnsafeSleepCoord(mx, my)).toBe(false);
+
+    // Second tick on bank with high coins must NOT call deposit again (circuit breaker tripped)
+    deposit.mockClear();
+    move.mockClear();
+    await h.tick(badDepositResp);
+    expect(deposit).not.toHaveBeenCalled();
   });
 });

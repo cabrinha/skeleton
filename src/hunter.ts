@@ -2,7 +2,13 @@ import { Bot } from './bot.js';
 import { type PageState, type CellInfo, type DrinkTarget } from './parser.js';
 import { metrics } from './metrics.js';
 import { logEvent } from './db.js';
-import { locationName, nearestBank, bankDistanceScore, nearestHighScoreCoord } from 'ravenblack';
+import {
+  locationName,
+  nearestBank,
+  bankDistanceScore,
+  nearestHighScoreCoord,
+  getBuildingAt,
+} from 'ravenblack';
 import {
   AP_SECS_PER_TICK,
   BANK_THRESHOLD,
@@ -36,6 +42,13 @@ export function coordRing(x: number, y: number): 'center' | 'mid' | 'outer' {
   return 'outer';
 }
 
+const UNSAFE_SLEEP_BUILDING_TYPES = new Set(['bank', 'transit', 'pub']);
+
+export function isUnsafeSleepCoord(x: number, y: number): boolean {
+  const b = getBuildingAt(x, y);
+  return b !== undefined && UNSAFE_SLEEP_BUILDING_TYPES.has(b.type);
+}
+
 export class Hunter {
   private dirX = 1; // +1 = east, -1 = west
   private dirY = -1; // -1 = NE (y decreasing), +1 = SE (y increasing)
@@ -43,6 +56,7 @@ export class Hunter {
   private robbed = new Map<string, Set<string>>(); // "x,y" → robbed vampire names
   private prevPos: { x: number; y: number } | null = null;
   private momentumDir: { dx: number; dy: number } | null = null;
+  private bankingDisabled = false;
   private momentumLeft = 0;
   private spiralDirs = [
     { dx: 1, dy: 0 },
@@ -123,16 +137,24 @@ export class Hunter {
     state: PageState,
     desiredX: number,
     desiredY: number,
+    avoidUnsafeSleep = false,
   ): { x: number; y: number } {
+    const isAllowed = (cx: number, cy: number, cell?: CellInfo): boolean => {
+      if (cell && cell.threats.length > 0) return false;
+      if (avoidUnsafeSleep && isUnsafeSleepCoord(cx, cy)) return false;
+      return true;
+    };
     const desired = state.grid.get(`${desiredX},${desiredY}`);
-    if (!desired || desired.threats.length === 0) {
+    if (isAllowed(desiredX, desiredY, desired)) {
       return { x: desiredX, y: desiredY };
     }
-    // Avoid cell with hunter/paladin/werewolf: pick closest safe adjacent cell.
+    // Avoid cell with hunter/paladin/werewolf (and unsafe sleep buildings when requested):
+    // pick closest safe adjacent cell.
     let best: { x: number; y: number } | null = null;
     let bestDist = Infinity;
     for (const cell of state.grid.values()) {
-      if (cell.isCurrent || cell.threats.length > 0) continue;
+      if (cell.isCurrent) continue;
+      if (!isAllowed(cell.coord.x, cell.coord.y, cell)) continue;
       const d = Math.abs(cell.coord.x - desiredX) + Math.abs(cell.coord.y - desiredY);
       if (d < bestDist) {
         bestDist = d;
@@ -161,6 +183,9 @@ export class Hunter {
     // yields 0 pints (all dry). The iteration cap is a safety net against any page
     // that keeps offering a form we can't clear.
     for (let i = 0; i < 30; i++) {
+      // Reserve 1 AP to leave if standing on a bank, transit station, or pub.
+      const minAp = isUnsafeSleepCoord(x, y) || cur.bankForm !== null ? 1 : 0;
+      if (cur.ap <= minAp) return;
       const cell = cur.grid.get(key);
       if (!cell) return;
 
@@ -206,6 +231,9 @@ export class Hunter {
     const key = `${x},${y}`;
 
     for (let i = 0; i < 30; i++) {
+      // Reserve 1 AP to leave if standing on a bank, transit station, or pub.
+      const minAp = isUnsafeSleepCoord(x, y) || cur.bankForm !== null ? 1 : 0;
+      if (cur.ap <= minAp) return;
       const cell = cur.grid.get(key);
       if (!cell) return;
 
@@ -401,9 +429,11 @@ export class Hunter {
     let best: CellInfo | null = null;
     let bestScore = 0;
     let bestIsDiagonal = false;
+    const avoidUnsafeSleep = state.ap <= 1;
 
     for (const cell of state.grid.values()) {
       if (cell.isCurrent) continue;
+      if (avoidUnsafeSleep && isUnsafeSleepCoord(cell.coord.x, cell.coord.y)) continue;
       const score = this.cellScore(cell);
       if (score === 0) continue;
       const isDiagonal = cell.coord.x !== x && cell.coord.y !== y;
@@ -419,6 +449,28 @@ export class Hunter {
   async tick(state: PageState): Promise<void> {
     const { x, y } = state.position;
     if (state.coins !== null) metrics.coins.set(state.coins);
+
+    // 0. Never sleep in a bank, transit station, or pub: if down to our last AP on one,
+    // immediately relocate to a safe adjacent street cell before AP hits 0.
+    if (state.ap <= 1 && (isUnsafeSleepCoord(x, y) || state.bankForm !== null)) {
+      const fallback = this.nextSweepPos(x, y);
+      const safe = this.pickSafeMove(state, fallback.x, fallback.y, true);
+      if (safe.x !== x || safe.y !== y) {
+        this.log(
+          `AP=${state.ap} on unsafe sleep square (${locationName(x, y)}) — relocating to ${locationName(safe.x, safe.y)}`,
+        );
+        const next = await this.bot.move(safe.x, safe.y);
+        metrics.movesTotal.inc();
+        if (next.position.x !== x || next.position.y !== y) {
+          this.prevPos = { x, y };
+          metrics.posX.set(next.position.x);
+          metrics.posY.set(next.position.y);
+          metrics.ap.set(next.ap);
+          metrics.apEta.set(Math.max(0, (next.maxAp - next.ap) * AP_SECS_PER_TICK));
+        }
+      }
+      return;
+    }
 
     const current = state.grid.get(`${x},${y}`);
 
@@ -439,13 +491,41 @@ export class Hunter {
       }
     }
 
-    // 2. Bank coins if carrying more than BANK_THRESHOLD
-    if (state.coins !== null && state.coins > BANK_THRESHOLD) {
+    // 2. Bank coins if carrying more than BANK_THRESHOLD (deposit only; keep >= 2 AP so we
+    // can step off the bank cell immediately after depositing and never sleep inside a bank).
+    if (
+      !this.bankingDisabled &&
+      state.coins !== null &&
+      state.coins > BANK_THRESHOLD &&
+      state.ap >= 2
+    ) {
       if (state.bankForm) {
-        this.log(`Banking ${state.coins} coins at ${locationName(x, y)}`);
-        await this.bot.deposit(state.bankForm, state.coins, state.zToken);
-        metrics.coinsBanked.inc(state.coins);
-        metrics.coins.set(0);
+        this.log(`Depositing ${state.coins} coins at ${locationName(x, y)}`);
+        const after = await this.bot.deposit(state.bankForm, state.coins, state.zToken);
+        if (after.coins !== null && after.coins >= state.coins) {
+          this.log(
+            `ERROR: Bank deposit did not reduce coins (${state.coins} -> ${after.coins}) — disabling banking for this session`,
+          );
+          this.bankingDisabled = true;
+        } else {
+          const deposited = after.coins !== null ? state.coins - after.coins : state.coins;
+          metrics.coinsBanked.inc(deposited);
+          metrics.coins.set(after.coins ?? 0);
+        }
+        // Step off the bank cell right away so we don't linger or sleep in a bank.
+        if (after.ap >= 1 && (isUnsafeSleepCoord(after.position.x, after.position.y) || after.bankForm !== null)) {
+          const fallback = this.nextSweepPos(after.position.x, after.position.y);
+          const safe = this.pickSafeMove(after, fallback.x, fallback.y, true);
+          if (safe.x !== after.position.x || safe.y !== after.position.y) {
+            this.log(`Leaving bank → ${locationName(safe.x, safe.y)}`);
+            const moved = await this.bot.move(safe.x, safe.y);
+            metrics.movesTotal.inc();
+            metrics.posX.set(moved.position.x);
+            metrics.posY.set(moved.position.y);
+            metrics.ap.set(moved.ap);
+            metrics.apEta.set(Math.max(0, (moved.maxAp - moved.ap) * AP_SECS_PER_TICK));
+          }
+        }
         return;
       }
       const bank = nearestBank(x, y);
@@ -514,7 +594,7 @@ export class Hunter {
       rawNext = SWEEP_MODE === 'spiral' ? this.nextSpiralPos(x, y) : this.nextSweepPos(x, y);
     }
 
-    const { x: nx, y: ny } = this.pickSafeMove(state, rawNext.x, rawNext.y);
+    const { x: nx, y: ny } = this.pickSafeMove(state, rawNext.x, rawNext.y, state.ap <= 1);
     this.log(`Sweeping → ${locationName(nx, ny)}  AP=${state.ap}`);
     const next = await this.bot.move(nx, ny);
     metrics.movesTotal.inc();
