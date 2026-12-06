@@ -513,7 +513,10 @@ export class Hunter {
           metrics.coins.set(after.coins ?? 0);
         }
         // Step off the bank cell right away so we don't linger or sleep in a bank.
-        if (after.ap >= 1 && (isUnsafeSleepCoord(after.position.x, after.position.y) || after.bankForm !== null)) {
+        if (
+          after.ap >= 1 &&
+          (isUnsafeSleepCoord(after.position.x, after.position.y) || after.bankForm !== null)
+        ) {
           const fallback = this.nextSweepPos(after.position.x, after.position.y);
           const safe = this.pickSafeMove(after, fallback.x, fallback.y, true);
           if (safe.x !== after.position.x || safe.y !== after.position.y) {
