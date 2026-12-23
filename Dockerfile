@@ -1,7 +1,7 @@
 # --- build stage: compile Blood -> native binary ---
 FROM debian:trixie-slim AS build
 
-ARG BLOOD_VERSION=v0.0.20
+ARG BLOOD_VERSION=v0.0.21
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates clang curl git \
