@@ -1,6 +1,8 @@
 .env
 .cookies
 .cookies.json
+.blood/
+skeleton
 node_modules/
 dist/
 *.png

@@ -1,0 +1,199 @@
+namespace skeleton
+
+priv linear struct Metrics {
+    pub registry: metrics.Registry
+    pub pints_total: metrics.Counter
+    pub humans_bitten: metrics.Counter
+    pub vampires_bitten: metrics.Counter
+    pub human_sightings: metrics.CounterVec
+    pub coins: metrics.Gauge
+    pub coins_banked: metrics.Counter
+    pub robs_total: metrics.Counter
+    pub rich_robs_total: metrics.Counter
+    pub coins_stolen_total: metrics.Counter
+    pub session_coins_stolen: metrics.Gauge
+    pub hunters_encountered: metrics.Counter
+    pub hunters_killed: metrics.Counter
+    pub moves_total: metrics.Counter
+    pub pos_x: metrics.Gauge
+    pub pos_y: metrics.Gauge
+    pub ap: metrics.FloatGauge
+    pub ap_max: metrics.Gauge
+    pub ap_eta: metrics.FloatGauge
+    pub hunting: metrics.Gauge
+    pub session_pints: metrics.Gauge
+    pub session_humans: metrics.Gauge
+}
+
+priv fn new_metrics() -> Metrics fails { metrics.Error } {
+    let reg = metrics.Registry.new()
+    errdefer reg.close()
+    let pints_total = reg.counter("skeleton_pints_total", "Pints consumed")?
+    errdefer pints_total.close()
+    let humans_bitten = reg.counter("skeleton_humans_bitten_total", "Humans bitten")?
+    errdefer humans_bitten.close()
+    let vampires_bitten = reg.counter("skeleton_vampires_bitten_total", "Vampires bitten")?
+    errdefer vampires_bitten.close()
+    let human_sightings = reg.counter_vec(
+        "skeleton_human_sightings_total",
+        "Human sightings by map quadrant and distance ring from center",
+        ["quadrant", "ring"],
+    )?
+    errdefer human_sightings.close()
+    let coins = reg.gauge("skeleton_coins", "Current coins on hand")?
+    errdefer coins.close()
+    let coins_banked = reg.counter("skeleton_coins_banked_total", "Total coins deposited at banks")?
+    errdefer coins_banked.close()
+    let robs_total = reg.counter("skeleton_robs_total", "Vampires robbed")?
+    errdefer robs_total.close()
+    let rich_robs_total = reg.counter("skeleton_rich_robs_total", "Rich (yellow-highlighted) vampires robbed")?
+    errdefer rich_robs_total.close()
+    let coins_stolen_total = reg.counter("skeleton_coins_stolen_total", "Total coins stolen by robbing")?
+    errdefer coins_stolen_total.close()
+    let session_coins_stolen = reg.gauge("skeleton_session_coins_stolen", "Coins stolen this session")?
+    errdefer session_coins_stolen.close()
+    let hunters_encountered = reg.counter("skeleton_hunters_encountered_total", "Hunters encountered")?
+    errdefer hunters_encountered.close()
+    let hunters_killed = reg.counter("skeleton_hunters_killed_total", "Hunters killed")?
+    errdefer hunters_killed.close()
+    let moves_total = reg.counter("skeleton_moves_total", "Map moves made")?
+    errdefer moves_total.close()
+    let pos_x = reg.gauge("skeleton_position_x", "Current X coordinate")?
+    errdefer pos_x.close()
+    let pos_y = reg.gauge("skeleton_position_y", "Current Y coordinate")?
+    errdefer pos_y.close()
+    let ap = reg.float_gauge("skeleton_ap_current", "Current AP")?
+    errdefer ap.close()
+    let ap_max = reg.gauge("skeleton_ap_max", "Max AP")?
+    errdefer ap_max.close()
+    let ap_eta = reg.float_gauge("skeleton_ap_seconds_until_full", "Seconds until AP full")?
+    errdefer ap_eta.close()
+    let hunting = reg.gauge("skeleton_hunt_active", "1 while hunting")?
+    errdefer hunting.close()
+    let session_pints = reg.gauge("skeleton_session_pints", "Pints this session")?
+    errdefer session_pints.close()
+    let session_humans = reg.gauge("skeleton_session_humans_bitten", "Humans bitten this session")?
+    errdefer session_humans.close()
+
+    Metrics {
+        registry: move reg
+        pints_total: move pints_total
+        humans_bitten: move humans_bitten
+        vampires_bitten: move vampires_bitten
+        human_sightings: move human_sightings
+        coins: move coins
+        coins_banked: move coins_banked
+        robs_total: move robs_total
+        rich_robs_total: move rich_robs_total
+        coins_stolen_total: move coins_stolen_total
+        session_coins_stolen: move session_coins_stolen
+        hunters_encountered: move hunters_encountered
+        hunters_killed: move hunters_killed
+        moves_total: move moves_total
+        pos_x: move pos_x
+        pos_y: move pos_y
+        ap: move ap
+        ap_max: move ap_max
+        ap_eta: move ap_eta
+        hunting: move hunting
+        session_pints: move session_pints
+        session_humans: move session_humans
+    }
+}
+
+priv fn close_metrics(move m: Metrics) {
+    let Metrics {
+        registry,
+        pints_total,
+        humans_bitten,
+        vampires_bitten,
+        human_sightings,
+        coins,
+        coins_banked,
+        robs_total,
+        rich_robs_total,
+        coins_stolen_total,
+        session_coins_stolen,
+        hunters_encountered,
+        hunters_killed,
+        moves_total,
+        pos_x,
+        pos_y,
+        ap,
+        ap_max,
+        ap_eta,
+        hunting,
+        session_pints,
+        session_humans,
+    } = move m
+    pints_total.close()
+    humans_bitten.close()
+    vampires_bitten.close()
+    human_sightings.close()
+    coins.close()
+    coins_banked.close()
+    robs_total.close()
+    rich_robs_total.close()
+    coins_stolen_total.close()
+    session_coins_stolen.close()
+    hunters_encountered.close()
+    hunters_killed.close()
+    moves_total.close()
+    pos_x.close()
+    pos_y.close()
+    ap.close()
+    ap_max.close()
+    ap_eta.close()
+    hunting.close()
+    session_pints.close()
+    session_humans.close()
+    registry.close()
+}
+
+priv fn metrics_inc_sighting(m: Metrics, quadrant: str, ring: str) {
+    let _ = try {
+        m.human_sightings.inc([quadrant.clone(), ring.clone()])?
+        true
+    } catch {
+        err => {
+            let _ = err
+            false
+        }
+    }
+}
+
+priv linear struct MetricsHandler {
+    pub registry: metrics.Registry
+}
+
+priv fn close_metrics_handler(move h: MetricsHandler) {
+    let MetricsHandler { registry } = move h
+    registry.close()
+}
+
+impl http.Handler for MetricsHandler {
+    fn check_head(mut h: MetricsHandler, _head: http.RequestHead, _rx: [u8], _date: [u8], mut _tx: std.bytes.Bytes) -> bool {
+        let _ = h
+        true
+    }
+
+    fn handle(mut h: MetricsHandler, req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        let off = req.head.target.off.to_u64()
+        let path_len = req.head.path_len.to_u64()
+        let is_metrics = if off + path_len <= rx.len() {
+            let path_bytes = rx[off..off + path_len]
+            std.text.from_utf8_lossy(path_bytes) == "/metrics"
+        } else {
+            false
+        }
+        let body_mode = if req.head.method == .Head { http.BodyMode.HeadOnly } else { http.BodyMode.Full }
+        if is_metrics {
+            let payload = h.registry.export_prometheus()
+            let resp = http.Response.text(200u16, move payload)
+                .with_content_type("text/plain; version=0.0.4; charset=utf-8")
+            http.write_response(mut tx, move resp, date, close, body_mode)
+        } else {
+            http.write_response(mut tx, http.Response.empty(404u16), date, close, body_mode)
+        }
+    }
+}

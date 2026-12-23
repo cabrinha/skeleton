@@ -1,0 +1,96 @@
+namespace skeleton
+
+priv service HuntLog {
+    fn log_event(event: str, target: Option<str>, pints: Option<i64>, pos: Option<Coord>, ap: Option<i64>)
+}
+
+priv layer NoopHuntLog: HuntLog {
+    fn log_event(_event: str, _target: Option<str>, _pints: Option<i64>, _pos: Option<Coord>, _ap: Option<i64>) {}
+}
+
+priv linear struct HuntDbState {
+    pub conn: Option<pg.Conn>
+}
+
+priv fn db_open(database_url: Option<str>) -> Option<pg.Conn> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { pg.Error } {
+    let .Some(url) = database_url else {
+        return .None
+    }
+    let cfg = pg.Config.from_url(url)?
+    let conn = pg.connect(cfg)?
+    errdefer conn.close()
+    let _ = conn.simple_query(
+        "CREATE TABLE IF NOT EXISTS skeleton_hunt_log (id SERIAL PRIMARY KEY, ts TIMESTAMPTZ NOT NULL DEFAULT NOW(), event TEXT NOT NULL, target TEXT, pints INT, pos_x INT, pos_y INT, ap INT)",
+    )?
+    stdout_line("[db] skeleton_hunt_log ready")
+    .Some(move conn)
+}
+
+priv fn db_close(move conn_opt: Option<pg.Conn>) needs { std.sys.Net, std.sys.Poll } {
+    match move conn_opt {
+        .Some(conn) => conn.close()
+        .None => ()
+    }
+}
+
+priv fn param_opt_str(v: Option<str>) -> pg.Param {
+    match v {
+        .Some(s) => pg.Param.text(s)
+        .None => pg.Param.null()
+    }
+}
+
+priv fn param_opt_i64(v: Option<i64>) -> pg.Param {
+    match v {
+        .Some(n) => {
+            let b = std.text.Builder.new()
+            b.push_i64(n)
+            pg.Param.text(b.finish())
+        }
+        .None => pg.Param.null()
+    }
+}
+
+priv fn db_insert_event(
+    mut state: HuntDbState,
+    event: str,
+    target: Option<str>,
+    pints: Option<i64>,
+    pos: Option<Coord>,
+    ap: Option<i64>,
+) needs { std.sys.Net, std.sys.Poll } {
+    let conn_opt = std.mem.replace(mut state.conn, .None)
+    match move conn_opt {
+        .Some(conn) => {
+            let px: Option<i64> = if pos is .Some(p) { .Some(p.x) } else { .None }
+            let py: Option<i64> = if pos is .Some(p) { .Some(p.y) } else { .None }
+            let params: [pg.Param; 6] = [
+                pg.Param.text(event),
+                param_opt_str(target),
+                param_opt_i64(pints),
+                param_opt_i64(px),
+                param_opt_i64(py),
+                param_opt_i64(ap),
+            ]
+            let _ = conn.exec(
+                "INSERT INTO skeleton_hunt_log (event, target, pints, pos_x, pos_y, ap) VALUES ($1,$2,$3,$4,$5,$6)",
+                params,
+                1u64,
+                .Auto,
+            ) catch {
+                pg.Error.Config(_) | pg.Error.Io(_) | pg.Error.Protocol(_) | pg.Error.Auth(_) | pg.Error.Tls(_) | pg.Error.Server(_) | pg.Error.Codec(_) | pg.Error.Closed | pg.Error.Unsupported(_) => 0
+            }
+            let old = std.mem.replace(mut state.conn, .Some(move conn))
+            db_close(move old)
+        }
+        .None => ()
+    }
+}
+
+priv layer PgHuntLog(db: std.sync.Shared<std.sync.Mutex<HuntDbState>>): HuntLog needs { std.sys.Net, std.sys.Poll } {
+    fn log_event(event: str, target: Option<str>, pints: Option<i64>, pos: Option<Coord>, ap: Option<i64>) {
+        std.sync.Shared.with_mutex(db) { mut st =>
+            db_insert_event(mut st, event, target, pints, pos, ap)
+        }
+    }
+}

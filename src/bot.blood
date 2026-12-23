@@ -1,0 +1,171 @@
+namespace skeleton
+
+priv struct DrinkResult {
+    pub state: PageState
+    pub pints: i64
+}
+
+priv struct RobResult {
+    pub state: PageState
+    pub coins: i64
+}
+
+priv service BotApi {
+    fn fetch_page(params: std.Map<str, str>) -> PageState fails { BotError }
+    fn login() -> bool fails { BotError }
+    fn move_to(x: i64, y: i64) -> PageState fails { BotError }
+    fn drink(target: DrinkTarget, z_token: Option<str>) -> DrinkResult fails { BotError }
+    fn rob(target: RobTarget, z_token: Option<str>) -> RobResult fails { BotError }
+    fn fight(target_name: str, z_token: Option<str>) -> PageState fails { BotError }
+    fn deposit(bank_form: BankForm, amount: i64, z_token: Option<str>) -> PageState fails { BotError }
+}
+
+priv fn live_fetch_html(params: std.Map<str, str>) -> str needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { BotError } {
+    let html = session_get(params)?
+    if html.contains("anti_robot") {
+        solve_antibot(html)?
+        return session_get(params)?
+    }
+    html
+}
+
+priv fn live_post_html(fields: std.Map<str, str>) -> str needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { BotError } {
+    let html = session_post(fields)?
+    if html.contains("anti_robot") {
+        solve_antibot(html)?
+        return session_post(fields)?
+    }
+    html
+}
+
+priv fn copy_str_map(m: std.Map<str, str>) -> std.Map<str, str> {
+    let out: std.Map<str, str> = std.Map.new()
+    m.for_each { k, v =>
+        out.insert(k.clone(), v.clone())
+    }
+    out
+}
+
+priv layer LiveBot(
+    cfg: AppConfig,
+    jar: std.sync.Shared<std.sync.Mutex<http.CookieJar>>,
+): BotApi needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    fn fetch_page(params: std.Map<str, str>) -> PageState fails { BotError } {
+        let html = live_fetch_html(params)?
+        parse_page(html, cfg.vampire_name)
+    }
+
+    fn login() -> bool fails { BotError } {
+        let empty: std.Map<str, str> = std.Map.new()
+        // 1. Env-injected cookies (Docker / K8s)
+        if inject_env_cookies(jar, cfg.vampire_cookie_pq, cfg.vampire_cookie_ip) {
+            let st = parse_page(live_fetch_html(empty)?, cfg.vampire_name)
+            if st.logged_in {
+                let name = cfg.vampire_name
+                stdout_line("[+] Session active as $name (env cookies)")
+                return true
+            }
+        }
+        // 2. Saved cookie file
+        if load_cookies(jar, cfg.cookie_file) {
+            let st = parse_page(live_fetch_html(empty)?, cfg.vampire_name)
+            if st.logged_in {
+                let name = cfg.vampire_name
+                stdout_line("[+] Session active as $name (cookie file)")
+                return true
+            }
+        }
+        // 3. Username / password
+        let creds: std.Map<str, str> = std.Map.new()
+        creds.insert("action", "login")
+        creds.insert("iam", cfg.vampire_name.clone())
+        creds.insert("passwd", cfg.vampire_pass.clone())
+        let _ = live_post_html(creds)?
+        let st = parse_page(live_fetch_html(empty)?, cfg.vampire_name)
+        if st.logged_in {
+            save_cookies(jar, cfg.cookie_file)
+            let name = cfg.vampire_name
+            stdout_line("[+] Logged in as $name")
+            return true
+        }
+        std.sys.Stdio.eprintln("[-] Login failed")
+        false
+    }
+
+    fn move_to(x: i64, y: i64) -> PageState fails { BotError } {
+        let fields: std.Map<str, str> = std.Map.new()
+        let bx = std.text.Builder.new()
+        bx.push_i64(x)
+        let by = std.text.Builder.new()
+        by.push_i64(y)
+        fields.insert("action", "move")
+        fields.insert("x", bx.finish())
+        fields.insert("y", by.finish())
+        let html = live_post_html(fields)?
+        parse_page(html, cfg.vampire_name)
+    }
+
+    fn drink(target: DrinkTarget, z_token: Option<str>) -> DrinkResult fails { BotError } {
+        let html = if target.method == .Get {
+            let params = copy_str_map(target.params)
+            params.insert("action", "drink")
+            if z_token is .Some(z) {
+                params.insert("z", z.clone())
+            }
+            live_fetch_html(params)?
+        } else {
+            live_post_html(target.params)?
+        }
+        let state = parse_page(html, cfg.vampire_name)
+        DrinkResult { state, pints: parse_pints(html) }
+    }
+
+    fn rob(target: RobTarget, z_token: Option<str>) -> RobResult fails { BotError } {
+        let act_str = if target.action == .Steal { "steal" } else { "rob" }
+        let html = if target.method == .Get {
+            let params = copy_str_map(target.params)
+            params.insert("action", act_str)
+            if z_token is .Some(z) {
+                params.insert("z", z.clone())
+            }
+            live_fetch_html(params)?
+        } else {
+            let fields = copy_str_map(target.params)
+            fields.insert("action", act_str)
+            if z_token is .Some(z) {
+                if !fields.contains("z") {
+                    fields.insert("z", z.clone())
+                }
+            }
+            live_post_html(fields)?
+        }
+        let state = parse_page(html, cfg.vampire_name)
+        RobResult { state, coins: parse_coins_delta(html) }
+    }
+
+    fn fight(target_name: str, z_token: Option<str>) -> PageState fails { BotError } {
+        let fields: std.Map<str, str> = std.Map.new()
+        fields.insert("action", "fight")
+        fields.insert("target", target_name.clone())
+        if z_token is .Some(z) {
+            fields.insert("z", z.clone())
+        }
+        let html = live_post_html(fields)?
+        parse_page(html, cfg.vampire_name)
+    }
+
+    fn deposit(bank_form: BankForm, amount: i64, z_token: Option<str>) -> PageState fails { BotError } {
+        let fields = copy_str_map(bank_form.params)
+        fields.insert("action", bank_form.action.clone())
+        let ba = std.text.Builder.new()
+        ba.push_i64(amount)
+        fields.insert(bank_form.amount_field.clone(), ba.finish())
+        if z_token is .Some(z) {
+            if !fields.contains("z") {
+                fields.insert("z", z.clone())
+            }
+        }
+        let html = live_post_html(fields)?
+        parse_page(html, cfg.vampire_name)
+    }
+}

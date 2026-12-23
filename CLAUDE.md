@@ -1,7 +1,7 @@
 # skeleton — Vampire Bot
 
 Automated hunting bot for [RavenBlack Vampires](https://quiz.ravenblack.net/blood.pl).
-Plays as **Vespertine**. TypeScript/Node.js, ESM, `tsx` for dev.
+Plays as **Vespertine**. Written in [Blood](https://github.com/anomalyco/blood) (`v0.0.19`), compiled to a native Linux binary.
 
 ## Game mechanics
 
@@ -39,27 +39,32 @@ Plays as **Vespertine**. TypeScript/Node.js, ESM, `tsx` for dev.
 
 | File | Purpose |
 |---|---|
-| `src/main.ts` | Entry: metrics → DB → session → login → Hunter.run |
-| `src/config.ts` | All env vars and constants |
-| `src/session.ts` | axios + tough-cookie HTTP client, cookie persistence, anti-bot solver |
-| `src/bot.ts` | Login, move, drink, fight — all return `PageState` |
-| `src/parser.ts` | Cheerio HTML → `PageState` + `CellInfo` grid |
-| `src/location.ts` | `(x,y)` → street name (e.g. `Zestless & 2nd`) for logs. Odd x → `STREET_NAMES[(x-1)/2]`, odd y → `(y+1)/2`. Verified vs live `span.intersect` labels; NOT city-crawler's off-by-one formula. |
-| `src/hunter.ts` | Sweep logic, target scoring, AP sleep, drained tracking |
-| `src/db.ts` | Optional PostgreSQL logging (`skeleton_hunt_log` table only) |
-| `src/metrics.ts` | Prometheus metrics server on `:8080` |
+| `package.blood` / `package.lock` | Blood package manifest, capability grants, and locked dependencies (`config`, `http`, `image`, `metrics`, `pg`) |
+| `src/main.blood` | Entry: config → metrics server → DB → cookie jar → signal watcher → login → `hunter_run` |
+| `src/config.blood` | All env vars (`.env` + process env via `config.Loader`) and constants |
+| `src/session.blood` | `http.Client` + `http.CookieJar` + exponential backoff retry, cookie persistence, anti-bot PNG solver (`image.png_encode`) |
+| `src/bot.blood` | `BotApi` effect service + `LiveBot` layer (login, move, drink, rob, fight, deposit) |
+| `src/parser.blood` | Pure Blood HTML DOM parser → `PageState` + `CellInfo` grid + Omnibank Deposit safety guard |
+| `src/ravenblack.blood` | 100 streets, 410 buildings (banks, transit, pubs, lairs), `location_name`, `nearest_bank`, `bank_distance_score`, `nearest_high_score_coord`, `is_unsafe_sleep_coord` |
+| `src/hunter.blood` | Sweep logic (spiral/diagonal/thief), target scoring, banking circuit breaker, safe-sleep relocation, AP sleep, drained tracking |
+| `src/db.blood` | `HuntLog` effect service + `PgHuntLog` layer (`pg`, `skeleton_hunt_log` table only) |
+| `src/metrics.blood` | Prometheus registry (`metrics`) + HTTP `/metrics` handler (`http.Handler`) on `:8080` |
+| `src/*_tests.blood` | Unit tests for `ravenblack`, `parser`, `config`, `metrics`, `session`, and `hunter` |
 
 ## Running
 
 ```bash
-# dev
-WAIT_FOR_FULL_AP=false npm start
+# check, lint, test, build
+blood check
+blood lint
+blood test
+blood build --release -o ./skeleton
+
+# run
+WAIT_FOR_FULL_AP=false ./skeleton
 
 # skip AP wait and stop after AP exhausted
-WAIT_FOR_FULL_AP=false SINGLE_RUN=true npm start
-
-# type-check
-npx tsc --noEmit
+WAIT_FOR_FULL_AP=false SINGLE_RUN=true ./skeleton
 ```
 
 ## Environment variables

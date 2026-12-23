@@ -1,0 +1,989 @@
+namespace skeleton
+
+// Sentinel stored in a cell's drained-set once every human there is dry. Humans
+// all share the POST form `t=0|0`, so they have no unique name to dedup on — we
+// track "this cell's humans are drained" as a whole instead. Prefixed with a NUL
+// so it can never collide with a real vampire name.
+priv const HUMANS_DRAINED: str = "\u{0000}humans-drained"
+
+priv const SPIRAL_DX: [i64; 4] = [1, 0, -1, 0]
+priv const SPIRAL_DY: [i64; 4] = [0, 1, 0, -1]
+
+priv fn coord_quadrant(x: i64, y: i64) -> str {
+    if y <= 100 {
+        if x <= 100 { "NW" } else { "NE" }
+    } else {
+        if x <= 100 { "SW" } else { "SE" }
+    }
+}
+
+priv fn coord_ring(x: i64, y: i64) -> str {
+    let dist = chebyshev_distance(Coord { x, y }, Coord { x: 100, y: 100 })
+    if dist <= 33 {
+        "center"
+    } else if dist <= 66 {
+        "mid"
+    } else {
+        "outer"
+    }
+}
+
+priv struct Hunter {
+    pub cfg: AppConfig
+    pub dir_x: i64
+    pub dir_y: i64
+    pub drained: std.Map<str, std.Set<str>>
+    pub robbed: std.Map<str, std.Set<str>>
+    pub prev_pos: Option<Coord>
+    pub momentum_dir: Option<Coord>
+    pub banking_disabled: bool
+    pub momentum_left: i64
+    pub spiral_dir_idx: u64
+    pub spiral_leg_len: i64
+    pub spiral_step_in_leg: i64
+    pub spiral_legs_done: i64
+}
+
+priv fn new_hunter(move cfg: AppConfig) -> Hunter {
+    Hunter {
+        cfg: move cfg
+        dir_x: 1
+        dir_y: -1
+        drained: std.Map.new()
+        robbed: std.Map.new()
+        prev_pos: .None
+        momentum_dir: .None
+        banking_disabled: false
+        momentum_left: 0
+        spiral_dir_idx: 0u64
+        spiral_leg_len: 1
+        spiral_step_in_leg: 0
+        spiral_legs_done: 0
+    }
+}
+
+priv fn hunter_log(msg: str) needs { std.sys.Clock, std.sys.Stdio } {
+    let now = std.sys.Clock.wall()
+    let dt = try { std.time.local(now)? } catch { std.sys.IoError { .. } => std.time.utc(now) }
+    let ts = std.time.format_time(dt.time)
+    let hhmmss = if ts.len() >= 8 { slice_owned(ts, 0, 8) } else { ts }
+    stdout_line("[$hhmmss] $msg")
+}
+
+priv fn clamp_map(v: i64) -> i64 {
+    if v < 1 { 1 } else if v > MAP_SIZE { MAP_SIZE } else { v }
+}
+
+priv fn sign_i64(v: i64) -> i64 {
+    if v > 0 { 1 } else if v < 0 { -1 } else { 0 }
+}
+
+priv fn mark_drained(mut h: Hunter, x: i64, y: i64, name: str) {
+    let key = coord_key(x, y)
+    let set = h.drained.remove(key) ?? std.Set.new()
+    set.insert(name.clone())
+    h.drained.insert(key, move set)
+}
+
+priv fn mark_robbed(mut h: Hunter, x: i64, y: i64, name: str) {
+    let key = coord_key(x, y)
+    let set = h.robbed.remove(key) ?? std.Set.new()
+    set.insert(name.clone())
+    h.robbed.insert(key, move set)
+}
+
+priv fn is_target_drained(drained: std.Set<str>, t: DrinkTarget) -> bool {
+    if t.method == .Post {
+        drained.contains(HUMANS_DRAINED)
+    } else {
+        drained.contains(t.name)
+    }
+}
+
+priv fn is_drained_at(h: Hunter, x: i64, y: i64, t: DrinkTarget) -> bool {
+    let key = coord_key(x, y)
+    if h.drained.get_view(key) is .Some(set) {
+        return is_target_drained(set, t)
+    }
+    false
+}
+
+priv fn is_name_drained_at(h: Hunter, x: i64, y: i64, name: str) -> bool {
+    let key = coord_key(x, y)
+    if h.drained.get_view(key) is .Some(set) {
+        return set.contains(name)
+    }
+    false
+}
+
+priv fn is_robbed_at(h: Hunter, x: i64, y: i64, name: str) -> bool {
+    let key = coord_key(x, y)
+    if h.robbed.get_view(key) is .Some(set) {
+        return set.contains(name)
+    }
+    false
+}
+
+priv fn next_sweep_pos(mut h: Hunter, x: i64, y: i64) -> Coord {
+    let ny = y + h.dir_y
+    if ny < 1 {
+        h.dir_y = 1
+        ny = y + 1
+    } else if ny > MAP_SIZE {
+        h.dir_y = -1
+        ny = y - 1
+    }
+    Coord { x: x + h.dir_x, y: ny }
+}
+
+priv fn next_spiral_pos(mut h: Hunter, x: i64, y: i64) -> Coord {
+    let dx = SPIRAL_DX[h.spiral_dir_idx]
+    let dy = SPIRAL_DY[h.spiral_dir_idx]
+    h.spiral_step_in_leg = h.spiral_step_in_leg + 1
+    if h.spiral_step_in_leg >= h.spiral_leg_len {
+        h.spiral_step_in_leg = 0
+        h.spiral_dir_idx = (h.spiral_dir_idx + 1u64) % 4u64
+        h.spiral_legs_done = h.spiral_legs_done + 1
+        if h.spiral_legs_done % 2 == 0 {
+            h.spiral_leg_len = h.spiral_leg_len + 1
+        }
+    }
+    let nx = x + dx
+    let ny = y + dy
+    if nx < 1 || nx > MAP_SIZE || ny < 1 || ny > MAP_SIZE {
+        h.spiral_leg_len = 1
+        h.spiral_step_in_leg = 0
+        h.spiral_legs_done = 0
+        return Coord { x: clamp_map(nx), y: clamp_map(ny) }
+    }
+    Coord { x: nx, y: ny }
+}
+
+priv fn step_toward(x: i64, y: i64, tx: i64, ty: i64) -> Coord {
+    Coord {
+        x: clamp_map(x + sign_i64(tx - x))
+        y: clamp_map(y + sign_i64(ty - y))
+    }
+}
+
+priv fn cell_allowed_for_move(
+    cx: i64,
+    cy: i64,
+    has_threats: bool,
+    avoid_unsafe_sleep: bool,
+) -> bool {
+    if has_threats {
+        return false
+    }
+    if avoid_unsafe_sleep && is_unsafe_sleep_coord(cx, cy) {
+        return false
+    }
+    true
+}
+
+priv fn pick_safe_move(
+    state: PageState,
+    desired_x: i64,
+    desired_y: i64,
+    avoid_unsafe_sleep: bool,
+) -> Coord {
+    let dkey = coord_key(desired_x, desired_y)
+    let desired_threat = if state.grid.get_view(dkey) is .Some(c) { c.threats.len() > 0 } else { false }
+    if cell_allowed_for_move(desired_x, desired_y, desired_threat, avoid_unsafe_sleep) {
+        return Coord { x: desired_x, y: desired_y }
+    }
+
+    let found = false
+    let best = Coord { x: desired_x, y: desired_y }
+    let best_dist: i64 = 1_000_000
+    state.grid.for_each { _k, cell =>
+        if !cell.is_current {
+            if cell_allowed_for_move(cell.coord.x, cell.coord.y, cell.threats.len() > 0, avoid_unsafe_sleep) {
+                let d = (cell.coord.x - desired_x).abs() + (cell.coord.y - desired_y).abs()
+                if d < best_dist {
+                    best_dist = d
+                    best = cell.coord
+                    found = true
+                }
+            }
+        }
+    }
+    if found { best } else { Coord { x: desired_x, y: desired_y } }
+}
+
+priv fn available_targets(h: Hunter, cell: CellInfo) -> (i64, i64) {
+    if h.cfg.bot_mode == .Thief {
+        let v: i64 = 0
+        let i: u64 = 0
+        while i < cell.vampires.len() {
+            if !is_robbed_at(h, cell.coord.x, cell.coord.y, cell.vampires[i]) {
+                v = v + 1
+            }
+            i = i + 1
+        }
+        return (0, v)
+    }
+    let humans_dry = is_name_drained_at(h, cell.coord.x, cell.coord.y, HUMANS_DRAINED)
+    let hc: i64 = if humans_dry { 0 } else { cell.humans.len().to_i64() }
+    let vc: i64 = 0
+    let i: u64 = 0
+    while i < cell.vampires.len() {
+        if !is_name_drained_at(h, cell.coord.x, cell.coord.y, cell.vampires[i]) {
+            vc = vc + 1
+        }
+        i = i + 1
+    }
+    (hc, vc)
+}
+
+priv fn cell_score(h: Hunter, cell: CellInfo) -> f64 {
+    if cell.threats.len() > 0 {
+        return 0.0
+    }
+    let (hc, vc) = available_targets(h, cell)
+    if h.cfg.bot_mode == .Thief {
+        if vc == 0 {
+            return 0.0
+        }
+        return vc.to_f64() * 10.0 + bank_distance_score(cell.coord.x, cell.coord.y) * 10.0
+    }
+    (hc * 10 + vc * 3).to_f64()
+}
+
+priv fn target_ap(cfg: AppConfig, max_ap: i64) -> i64 {
+    if cfg.min_ap_to_hunt > 0 {
+        if cfg.min_ap_to_hunt < max_ap { cfg.min_ap_to_hunt } else { max_ap }
+    } else {
+        max_ap
+    }
+}
+
+priv fn update_ap_metrics(m: Metrics, ap: i64, max_ap: i64) {
+    m.ap.set(ap.to_f64())
+    let rem = max_ap - ap
+    let eta = if rem > 0 { rem * AP_SECS_PER_TICK } else { 0 }
+    m.ap_eta.set(eta.to_f64())
+}
+
+priv fn clone_drink_target(t: DrinkTarget) -> DrinkTarget {
+    DrinkTarget {
+        name: t.name.clone()
+        method: t.method
+        params: copy_str_map(t.params)
+    }
+}
+
+priv fn clone_rob_target(t: RobTarget) -> RobTarget {
+    RobTarget {
+        name: t.name.clone()
+        action: t.action
+        method: t.method
+        params: copy_str_map(t.params)
+        is_rich: t.is_rich
+    }
+}
+
+priv fn pick_next_drink_target(h: Hunter, cell: CellInfo) -> Option<DrinkTarget> {
+    // Prioritize humans (POST) before vampires (GET)
+    let best_idx: Option<u64> = .None
+    let i: u64 = 0
+    while i < cell.drink_targets.len() {
+        let t = cell.drink_targets[i]
+        if !is_drained_at(h, cell.coord.x, cell.coord.y, t) {
+            if t.method == .Post {
+                return .Some(clone_drink_target(t))
+            }
+            if best_idx is .None {
+                best_idx = .Some(i)
+            }
+        }
+        i = i + 1
+    }
+    if best_idx is .Some(idx) {
+        return .Some(clone_drink_target(cell.drink_targets[idx]))
+    }
+    .None
+}
+
+priv fn pick_next_rob_target(h: Hunter, cell: CellInfo) -> Option<RobTarget> {
+    // Prioritize yellow-highlighted (.rich) targets first
+    let best_idx: Option<u64> = .None
+    let i: u64 = 0
+    while i < cell.rob_targets.len() {
+        let t = cell.rob_targets[i]
+        if !is_robbed_at(h, cell.coord.x, cell.coord.y, t.name) {
+            if t.is_rich {
+                return .Some(clone_rob_target(t))
+            }
+            if best_idx is .None {
+                best_idx = .Some(i)
+            }
+        }
+        i = i + 1
+    }
+    if best_idx is .Some(idx) {
+        return .Some(clone_rob_target(cell.rob_targets[idx]))
+    }
+    .None
+}
+
+priv fn drink_all(
+    mut h: Hunter,
+    move state: PageState,
+    m: Metrics,
+) needs { BotApi, HuntLog, std.sys.Clock, std.sys.Stdio } fails { BotError } {
+    let cur = move state
+    let x = cur.position.x
+    let y = cur.position.y
+    let key = coord_key(x, y)
+
+    let i: u64 = 0
+    while i < 30 {
+        let min_ap: i64 = if is_unsafe_sleep_coord(x, y) || cur.bank_form is .Some(_) { 1 } else { 0 }
+        if cur.ap <= min_ap {
+            return
+        }
+        let target_opt: Option<DrinkTarget> = if cur.grid.get_view(key) is .Some(cell) {
+            pick_next_drink_target(h, cell)
+        } else {
+            .None
+        }
+        let .Some(target) = target_opt else {
+            return
+        }
+
+        let loc = location_name(x, y)
+        let mstr = if target.method == .Post { "post" } else { "get" }
+        let tname = target.name.clone()
+        let tmethod = target.method
+        hunter_log("Drinking from '$tname' ($mstr) at $loc")
+        let res = BotApi.drink(target, cur.z_token)?
+        cur = move res.state
+        let pints = res.pints
+
+        if tmethod == .Get {
+            mark_drained(mut h, x, y, tname)
+        }
+        if pints == 0 {
+            hunter_log("  -> already drained")
+            if tmethod == .Post {
+                mark_drained(mut h, x, y, HUMANS_DRAINED)
+            }
+            i = i + 1
+            continue
+        }
+
+        hunter_log("  -> got $pints pint(s)")
+        m.pints_total.add(pints.to_u64())
+        if tmethod == .Post {
+            m.humans_bitten.inc()
+            m.session_humans.inc()
+            metrics_inc_sighting(m, coord_quadrant(x, y), coord_ring(x, y))
+        } else {
+            m.vampires_bitten.inc()
+        }
+        m.session_pints.add(pints)
+        HuntLog.log_event("drink", .Some(tname), .Some(pints), .Some(Coord { x, y }), .Some(cur.ap))
+        update_ap_metrics(m, cur.ap, cur.max_ap)
+        i = i + 1
+    }
+}
+
+priv fn rob_all(
+    mut h: Hunter,
+    move state: PageState,
+    m: Metrics,
+) needs { BotApi, HuntLog, std.sys.Clock, std.sys.Stdio } fails { BotError } {
+    let cur = move state
+    let x = cur.position.x
+    let y = cur.position.y
+    let key = coord_key(x, y)
+
+    let i: u64 = 0
+    while i < 30 {
+        let min_ap: i64 = if is_unsafe_sleep_coord(x, y) || cur.bank_form is .Some(_) { 1 } else { 0 }
+        if cur.ap <= min_ap {
+            return
+        }
+        let target_opt: Option<RobTarget> = if cur.grid.get_view(key) is .Some(cell) {
+            pick_next_rob_target(h, cell)
+        } else {
+            .None
+        }
+        let .Some(target) = target_opt else {
+            return
+        }
+
+        let loc = location_name(x, y)
+        let tname = target.name.clone()
+        let is_rich = target.is_rich
+        let rich_tag = if is_rich { " [RICH]" } else { "" }
+        hunter_log("Robbing '$tname'$rich_tag at $loc")
+        let prev_coins = cur.coins
+        let res = BotApi.rob(target, cur.z_token)?
+        cur = move res.state
+        let coins = res.coins
+        mark_robbed(mut h, x, y, tname)
+
+        let delta = match prev_coins {
+            .Some(pc) => match cur.coins {
+                .Some(nc) => {
+                    let diff = nc - pc
+                    if diff > coins { diff } else { coins }
+                }
+                .None => coins
+            }
+            .None => coins
+        }
+        m.robs_total.inc()
+        if is_rich {
+            m.rich_robs_total.inc()
+        }
+        if delta > 0 {
+            m.coins_stolen_total.add(delta.to_u64())
+            m.session_coins_stolen.add(delta)
+        }
+        if cur.coins is .Some(nc) {
+            m.coins.set(nc)
+        }
+        hunter_log("  -> stole $delta coin(s)")
+        HuntLog.log_event("rob", .Some(tname), .None, .Some(Coord { x, y }), .Some(cur.ap))
+        update_ap_metrics(m, cur.ap, cur.max_ap)
+        i = i + 1
+    }
+}
+
+priv fn act_on_current_cell(
+    mut h: Hunter,
+    move state: PageState,
+    m: Metrics,
+) needs { BotApi, HuntLog, std.sys.Clock, std.sys.Stdio } fails { BotError } {
+    if h.cfg.bot_mode == .Thief {
+        rob_all(mut h, move state, m)?
+    } else {
+        drink_all(mut h, move state, m)?
+    }
+}
+
+priv fn fight_all(
+    state: PageState,
+    m: Metrics,
+) needs { BotApi, std.sys.Clock, std.sys.Stdio } fails { BotError } {
+    let key = coord_key(state.position.x, state.position.y)
+    let hunters: Vec<str> = if state.grid.get_view(key) is .Some(cell) {
+        cell.hunters.clone()
+    } else {
+        []
+    }
+    if hunters.len() == 0 {
+        return
+    }
+    m.hunters_encountered.add(hunters.len())
+    let i: u64 = 0
+    while i < hunters.len() {
+        let hname = hunters[i].clone()
+        hunter_log("Fighting hunter '$hname'")
+        let next = BotApi.fight(hname, state.z_token)?
+        let still_there = if next.grid.get_view(key) is .Some(ncell) {
+            vec_contains_str(ncell.hunters, hname)
+        } else {
+            true
+        }
+        if !still_there {
+            m.hunters_killed.inc()
+            hunter_log("  -> killed")
+        }
+        i = i + 1
+    }
+}
+
+priv fn next_thief_sweep_pos(mut h: Hunter, state: PageState, x: i64, y: i64) -> Coord {
+    if bank_distance_score(x, y) < h.cfg.thief_min_bank_score {
+        let zone = nearest_high_score_coord(x, y, h.cfg.thief_min_bank_score)
+        return step_toward(x, y, zone.x, zone.y)
+    }
+
+    let raw_sweep = if h.cfg.sweep_mode == .Spiral {
+        next_spiral_pos(mut h, x, y)
+    } else {
+        next_sweep_pos(mut h, x, y)
+    }
+    let skey = coord_key(raw_sweep.x, raw_sweep.y)
+    let sweep_safe = if state.grid.get_view(skey) is .Some(sc) { sc.threats.len() == 0 } else { true }
+    if bank_distance_score(raw_sweep.x, raw_sweep.y) >= h.cfg.thief_min_bank_score && sweep_safe {
+        return raw_sweep
+    }
+
+    let found = false
+    let best = raw_sweep
+    let best_score: f64 = -1.0
+    let prev = h.prev_pos
+    let min_score = h.cfg.thief_min_bank_score
+    state.grid.for_each { _k, cell =>
+        if !cell.is_current && cell.threats.len() == 0 {
+            let cx = cell.coord.x
+            let cy = cell.coord.y
+            let b_score = bank_distance_score(cx, cy)
+            if b_score >= min_score {
+                let is_prev = if prev is .Some(pp) { pp.x == cx && pp.y == cy } else { false }
+                let is_diag = cx != x && cy != y
+                let diag_bonus: f64 = if is_diag { 0.005 } else { 0.0 }
+                let prev_penalty: f64 = if is_prev { 0.1 } else { 0.0 }
+                let score = b_score + diag_bonus - prev_penalty
+                if score > best_score {
+                    best_score = score
+                    best = Coord { x: cx, y: cy }
+                    found = true
+                }
+            }
+        }
+    }
+    if found { best } else { raw_sweep }
+}
+
+priv fn log_grid(h: Hunter, state: PageState) needs { std.sys.Clock, std.sys.Stdio } {
+    let rows = std.text.Builder.new()
+    let count: u64 = 0
+    state.grid.for_each { _k, cell =>
+        let hc = cell.humans.len()
+        let vc = cell.vampires.len()
+        if hc > 0 || vc > 0 {
+            let (av_h, av_v) = available_targets(h, cell)
+            let here = if cell.is_current { "*" } else { " " }
+            let loc = location_name(cell.coord.x, cell.coord.y)
+            rows.push_str("\n  ")
+            rows.push_str(here)
+            rows.push_str(" ")
+            rows.push_str(loc)
+            rows.push_str("  ")
+            rows.push_u64(vc)
+            rows.push_str("v/")
+            rows.push_u64(hc)
+            rows.push_str("h  (")
+            rows.push_i64(av_v)
+            rows.push_str("v/")
+            rows.push_i64(av_h)
+            rows.push_str("h available)")
+            count = count + 1
+        }
+    }
+    if count > 0 {
+        let txt = rows.finish()
+        hunter_log("Visible:$txt")
+    }
+}
+
+priv fn find_best_adjacent_target(h: Hunter, state: PageState, x: i64, y: i64) -> Option<(Coord, i64, i64)> {
+    let found = false
+    let best_coord = Coord { x, y }
+    let best_h: i64 = 0
+    let best_v: i64 = 0
+    let best_score: f64 = 0.0
+    let best_is_diag = false
+    let avoid_unsafe_sleep = state.ap <= 1
+
+    state.grid.for_each { _k, cell =>
+        if !cell.is_current {
+            if !(avoid_unsafe_sleep && is_unsafe_sleep_coord(cell.coord.x, cell.coord.y)) {
+                let score = cell_score(h, cell)
+                if score > 0.0 {
+                    let is_diag = cell.coord.x != x && cell.coord.y != y
+                    if score > best_score || (score == best_score && is_diag && !best_is_diag) {
+                        let (av_h, av_v) = available_targets(h, cell)
+                        best_coord = cell.coord
+                        best_h = av_h
+                        best_v = av_v
+                        best_score = score
+                        best_is_diag = is_diag
+                        found = true
+                    }
+                }
+            }
+        }
+    }
+    if found { .Some((best_coord, best_h, best_v)) } else { .None }
+}
+
+priv fn hunter_tick(
+    mut h: Hunter,
+    move state: PageState,
+    m: Metrics,
+) needs { BotApi, HuntLog, std.sys.Clock, std.sys.Stdio } fails { BotError } {
+    let x = state.position.x
+    let y = state.position.y
+    if state.coins is .Some(c) {
+        m.coins.set(c)
+    }
+
+    // 0. Never sleep in a bank, transit station, or pub: if down to our last AP on one,
+    // immediately relocate to a safe adjacent street cell before AP hits 0.
+    if state.ap <= 1 && (is_unsafe_sleep_coord(x, y) || state.bank_form is .Some(_)) {
+        let fallback = next_sweep_pos(mut h, x, y)
+        let safe = pick_safe_move(state, fallback.x, fallback.y, true)
+        if safe.x != x || safe.y != y {
+            let loc_from = location_name(x, y)
+            let loc_to = location_name(safe.x, safe.y)
+            let cur_ap = state.ap
+            hunter_log("AP=$cur_ap on unsafe sleep square ($loc_from) — relocating to $loc_to")
+            let next = BotApi.move_to(safe.x, safe.y)?
+            m.moves_total.inc()
+            if next.position.x != x || next.position.y != y {
+                h.prev_pos = .Some(Coord { x, y })
+                m.pos_x.set(next.position.x)
+                m.pos_y.set(next.position.y)
+                update_ap_metrics(m, next.ap, next.max_ap)
+            }
+        }
+        return
+    }
+
+    let key = coord_key(x, y)
+
+    // 1. Act on available targets in current cell (rob in thief mode, drink in hunt mode)
+    if h.cfg.bot_mode == .Thief {
+        let has_rob = if state.grid.get_view(key) is .Some(cur_cell) {
+            pick_next_rob_target(h, cur_cell) is .Some(_)
+        } else {
+            false
+        }
+        if has_rob {
+            rob_all(mut h, move state, m)?
+            return
+        }
+    } else {
+        let has_drink = if state.grid.get_view(key) is .Some(cur_cell) {
+            pick_next_drink_target(h, cur_cell) is .Some(_)
+        } else {
+            false
+        }
+        if has_drink {
+            drink_all(mut h, move state, m)?
+            return
+        }
+    }
+
+    // 2. Bank coins if carrying more than bank_threshold (deposit only; keep >= 2 AP so we
+    // can step off the bank cell immediately after depositing and never sleep inside a bank).
+    if !h.banking_disabled && state.ap >= 2 {
+        if state.coins is .Some(coins_now) {
+            if coins_now > h.cfg.bank_threshold {
+                if state.bank_form is .Some(bf) {
+                    let loc = location_name(x, y)
+                    hunter_log("Depositing $coins_now coins at $loc")
+                    let bf_copy = BankForm {
+                        action: bf.action.clone()
+                        amount_field: bf.amount_field.clone()
+                        params: copy_str_map(bf.params)
+                    }
+                    let after = BotApi.deposit(bf_copy, coins_now, state.z_token)?
+                    if after.coins is .Some(after_coins) {
+                        if after_coins >= coins_now {
+                            hunter_log("ERROR: Bank deposit did not reduce coins ($coins_now -> $after_coins) — disabling banking for this session")
+                            h.banking_disabled = true
+                        } else {
+                            let deposited = coins_now - after_coins
+                            m.coins_banked.add(deposited.to_u64())
+                            m.coins.set(after_coins)
+                        }
+                    } else {
+                        m.coins_banked.add(coins_now.to_u64())
+                        m.coins.set(0)
+                    }
+                    // Step off the bank cell right away so we don't linger or sleep in a bank.
+                    if after.ap >= 1
+                        && (is_unsafe_sleep_coord(after.position.x, after.position.y) || after.bank_form is .Some(_))
+                    {
+                        let fallback = next_sweep_pos(mut h, after.position.x, after.position.y)
+                        let safe = pick_safe_move(after, fallback.x, fallback.y, true)
+                        if safe.x != after.position.x || safe.y != after.position.y {
+                            let loc_to = location_name(safe.x, safe.y)
+                            hunter_log("Leaving bank -> $loc_to")
+                            let moved = BotApi.move_to(safe.x, safe.y)?
+                            m.moves_total.inc()
+                            m.pos_x.set(moved.position.x)
+                            m.pos_y.set(moved.position.y)
+                            update_ap_metrics(m, moved.ap, moved.max_ap)
+                        }
+                    }
+                    return
+                }
+                let bank = nearest_bank(x, y)
+                let step = step_toward(x, y, bank.x, bank.y)
+                let safe = pick_safe_move(state, step.x, step.y, false)
+                let bank_loc = location_name(bank.x, bank.y)
+                let via_loc = location_name(safe.x, safe.y)
+                let thresh = h.cfg.bank_threshold
+                hunter_log("Coins=$coins_now > $thresh — heading to bank at $bank_loc via $via_loc")
+                let next = BotApi.move_to(safe.x, safe.y)?
+                m.moves_total.inc()
+                if next.position.x != x || next.position.y != y {
+                    m.pos_x.set(next.position.x)
+                    m.pos_y.set(next.position.y)
+                    update_ap_metrics(m, next.ap, next.max_ap)
+                }
+                return
+            }
+        }
+    }
+
+    // 3. Avoid hunters/paladins/werewolves by default (only fight if FIGHT_HUNTERS=true)
+    if h.cfg.fight_hunters {
+        fight_all(state, m)?
+    }
+
+    // 4. Move directly toward highest-scoring safe adjacent cell
+    log_grid(h, state)
+    if find_best_adjacent_target(h, state, x, y) is .Some((tcoord, av_h, av_v)) {
+        if av_h > 0 {
+            h.momentum_dir = .Some(Coord { x: sign_i64(tcoord.x - x), y: sign_i64(tcoord.y - y) })
+            h.momentum_left = 5
+        }
+        let tloc = location_name(tcoord.x, tcoord.y)
+        hunter_log("Best target $tloc [${av_h}h/${av_v}v] — moving there")
+        let next = BotApi.move_to(tcoord.x, tcoord.y)?
+        m.moves_total.inc()
+        if next.position.x != x || next.position.y != y {
+            h.prev_pos = .Some(Coord { x, y })
+            m.pos_x.set(next.position.x)
+            m.pos_y.set(next.position.y)
+            update_ap_metrics(m, next.ap, next.max_ap)
+            log_grid(h, next)
+            act_on_current_cell(mut h, move next, m)?
+        }
+        return
+    }
+
+    // 5. Continue in last human-discovery direction if momentum remains, else spiral/sweep
+    let raw_next = if h.cfg.bot_mode == .Thief {
+        next_thief_sweep_pos(mut h, state, x, y)
+    } else if h.momentum_left > 0 {
+        if h.momentum_dir is .Some(mdir) {
+            h.momentum_left = h.momentum_left - 1
+            let mx = clamp_map(x + mdir.x)
+            let my = clamp_map(y + mdir.y)
+            if mx == x && my == y {
+                h.momentum_left = 0
+                if h.cfg.sweep_mode == .Spiral {
+                    next_spiral_pos(mut h, x, y)
+                } else {
+                    next_sweep_pos(mut h, x, y)
+                }
+            } else {
+                Coord { x: mx, y: my }
+            }
+        } else if h.cfg.sweep_mode == .Spiral {
+            next_spiral_pos(mut h, x, y)
+        } else {
+            next_sweep_pos(mut h, x, y)
+        }
+    } else if h.cfg.sweep_mode == .Spiral {
+        next_spiral_pos(mut h, x, y)
+    } else {
+        next_sweep_pos(mut h, x, y)
+    }
+
+    let safe = pick_safe_move(state, raw_next.x, raw_next.y, state.ap <= 1)
+    let sloc = location_name(safe.x, safe.y)
+    let cur_ap = state.ap
+    hunter_log("Sweeping -> $sloc  AP=$cur_ap")
+    let next = BotApi.move_to(safe.x, safe.y)?
+    m.moves_total.inc()
+
+    if next.position.x == x && next.position.y == y {
+        let here_loc = location_name(x, y)
+        hunter_log("Hit city edge at $here_loc — reversing direction")
+        h.dir_x = -h.dir_x
+        h.momentum_left = 0
+    } else {
+        h.prev_pos = .Some(Coord { x, y })
+        m.pos_x.set(next.position.x)
+        m.pos_y.set(next.position.y)
+        update_ap_metrics(m, next.ap, next.max_ap)
+        log_grid(h, next)
+        act_on_current_cell(mut h, move next, m)?
+    }
+}
+
+priv fn sleep_interruptible(total_ms: i64, stop: std.sync.Atomic<bool>) -> bool needs { std.sys.Clock } {
+    let remaining = total_ms
+    while remaining > 0 {
+        if stop.load(.Acquire) {
+            return false
+        }
+        let step = if remaining > 1000 { 1000 } else { remaining }
+        std.time.sleep(std.time.millis(step))
+        remaining = remaining - step
+    }
+    !stop.load(.Acquire)
+}
+
+priv fn sleep_updating_metrics(
+    total_secs: i64,
+    ap_start: i64,
+    goal_ap: i64,
+    m: Metrics,
+    stop: std.sync.Atomic<bool>,
+) -> bool needs { std.sys.Clock } {
+    let started_ns = std.sys.Clock.now()
+    while !stop.load(.Acquire) {
+        let now_ns = std.sys.Clock.now()
+        let elapsed_secs = if now_ns >= started_ns {
+            ((now_ns - started_ns) / 1_000_000_000u64).to_f64()
+        } else {
+            0.0
+        }
+        if elapsed_secs >= total_secs.to_f64() {
+            return true
+        }
+        let est = ap_start.to_f64() + elapsed_secs / AP_SECS_PER_TICK.to_f64()
+        let current = if est > goal_ap.to_f64() { goal_ap.to_f64() } else { est }
+        m.ap.set(current)
+        let rem = (goal_ap.to_f64() - current) * AP_SECS_PER_TICK.to_f64()
+        m.ap_eta.set(if rem > 0.0 { rem } else { 0.0 })
+
+        let left_ms = ((total_secs.to_f64() - elapsed_secs) * 1000.0).to_i64()
+        let chunk_ms = if left_ms > 60_000 { 60_000 } else if left_ms > 0 { left_ms } else { 1 }
+        if !sleep_interruptible(chunk_ms, stop) {
+            return false
+        }
+    }
+    false
+}
+
+priv fn hunter_wait_for_full_ap(
+    h: Hunter,
+    m: Metrics,
+    stop: std.sync.Atomic<bool>,
+) -> bool needs { BotApi, std.sys.Clock, std.sys.Stdio } fails { BotError } {
+    m.hunting.set(0)
+    let empty: std.Map<str, str> = std.Map.new()
+    while !stop.load(.Acquire) {
+        let state = BotApi.fetch_page(empty)?
+        if !state.logged_in {
+            hunter_log("Session expired while waiting for AP — re-authenticating")
+            if !BotApi.login()? {
+                hunter_log("Re-login failed while waiting for AP, retrying in 5m")
+                if !sleep_interruptible(300_000, stop) {
+                    return false
+                }
+                continue
+            }
+            state = BotApi.fetch_page(empty)?
+        }
+        let ap = state.ap
+        let max_ap = state.max_ap
+        let goal = target_ap(h.cfg, max_ap)
+        m.ap.set(ap.to_f64())
+        m.ap_max.set(max_ap)
+        if ap >= goal {
+            m.ap_eta.set(0.0)
+            hunter_log("AP ready ($ap/$max_ap, target $goal)")
+            return true
+        }
+        let remaining_secs = (goal - ap) * AP_SECS_PER_TICK
+        let wait_secs = if remaining_secs < h.cfg.ap_check_interval_secs {
+            remaining_secs
+        } else {
+            h.cfg.ap_check_interval_secs
+        }
+        let wait_mins = (wait_secs + 30) / 60
+        hunter_log("AP $ap/$max_ap (target $goal) — sleeping ${wait_mins}m")
+        m.ap_eta.set(remaining_secs.to_f64())
+        if !sleep_updating_metrics(wait_secs, ap, goal, m, stop) {
+            return false
+        }
+    }
+    false
+}
+
+priv fn hunter_run(
+    mut h: Hunter,
+    wait_for_full: bool,
+    m: Metrics,
+    stop: std.sync.Atomic<bool>,
+) needs { BotApi, HuntLog, std.sys.Clock, std.sys.Stdio } fails { BotError } {
+    let empty: std.Map<str, str> = std.Map.new()
+    if wait_for_full {
+        if h.cfg.single_run {
+            let state = BotApi.fetch_page(empty)?
+            if !state.logged_in {
+                hunter_log("Session expired — re-authenticating")
+                if !BotApi.login()? {
+                    hunter_log("Re-login failed, stopping")
+                    return
+                }
+                state = BotApi.fetch_page(empty)?
+            }
+            let goal = target_ap(h.cfg, state.max_ap)
+            m.ap.set(state.ap.to_f64())
+            m.ap_max.set(state.max_ap)
+            if state.ap < goal {
+                m.ap_eta.set(((goal - state.ap) * AP_SECS_PER_TICK).to_f64())
+                m.hunting.set(0)
+                let ap_now = state.ap
+                let max_now = state.max_ap
+                hunter_log("AP $ap_now/$max_now below target $goal — exiting (single-run mode)")
+                return
+            }
+            m.ap_eta.set(0.0)
+        } else {
+            if !hunter_wait_for_full_ap(h, m, stop)? {
+                return
+            }
+        }
+    }
+
+    m.session_pints.set(0)
+    m.session_humans.set(0)
+    m.session_coins_stolen.set(0)
+    m.hunting.set(1)
+    let mode_label = if h.cfg.bot_mode == .Thief { "Thief" } else { "Hunt" }
+    hunter_log("$mode_label started")
+
+    while !stop.load(.Acquire) {
+        let state = BotApi.fetch_page(empty)?
+
+        if !state.logged_in {
+            hunter_log("Session expired — re-authenticating")
+            if !BotApi.login()? {
+                hunter_log("Re-login failed, stopping")
+                return
+            }
+            continue
+        }
+
+        let ap = state.ap
+        let max_ap = state.max_ap
+        let x = state.position.x
+        let y = state.position.y
+        m.ap.set(ap.to_f64())
+        m.ap_max.set(max_ap)
+        m.pos_x.set(x)
+        m.pos_y.set(y)
+
+        let loc = location_name(x, y)
+        hunter_log("AP=$ap/$max_ap  at $loc")
+
+        if ap <= 0 {
+            m.hunting.set(0)
+            if h.cfg.single_run {
+                hunter_log("AP exhausted — done (single-run mode)")
+                return
+            }
+            hunter_log("AP exhausted — waiting for next hunt threshold")
+            if !hunter_wait_for_full_ap(h, m, stop)? {
+                return
+            }
+            m.hunting.set(1)
+            m.session_pints.set(0)
+            m.session_humans.set(0)
+            m.session_coins_stolen.set(0)
+            continue
+        }
+
+        hunter_tick(mut h, move state, m)?
+        if !sleep_interruptible(h.cfg.sweep_delay_ms, stop) {
+            return
+        }
+    }
+}

@@ -1,0 +1,440 @@
+namespace skeleton
+
+priv fn mk_cell(
+    x: i64,
+    y: i64,
+    move humans: Vec<str>,
+    move vampires: Vec<str>,
+    move threats: Vec<str>,
+) -> CellInfo {
+    let hunters: Vec<str> = []
+    let i: u64 = 0
+    while i < threats.len() {
+        let t = threats[i]
+        if !contains_ci(t, "paladin") && !contains_ci(t, "werewolf") {
+            hunters.push(t.clone())
+        }
+        i = i + 1
+    }
+    CellInfo {
+        coord: Coord { x, y }
+        is_current: false
+        cell_class: "street"
+        intersection_name: .None
+        vampires: move vampires
+        humans: move humans
+        drink_targets: []
+        rob_targets: []
+        hunters: move hunters
+        threats: move threats
+    }
+}
+
+priv fn mk_state(ap: i64, max_ap: i64, coins: Option<i64>, pos: Coord) -> PageState {
+    PageState {
+        logged_in: true
+        ap
+        max_ap
+        coins
+        position: pos
+        z_token: .Some("1")
+        bank_form: .None
+        grid: std.Map.new()
+    }
+}
+
+priv struct MockBotState {
+    pub fetch_calls: u64
+    pub move_calls: Vec<Coord>
+    pub drink_calls: u64
+    pub rob_calls: Vec<str>
+    pub deposit_calls: Vec<i64>
+    pub fetch_ap: i64
+    pub next_move_pos: Option<Coord>
+    pub next_move_ap: i64
+    pub rob_coins: i64
+    pub deposit_after_coins: i64
+    pub deposit_after_ap: i64
+    pub deposit_after_pos: Coord
+    pub deposit_keeps_bank_form: bool
+}
+
+priv fn default_mock_state() -> MockBotState {
+    MockBotState {
+        fetch_calls: 0u64
+        move_calls: []
+        drink_calls: 0u64
+        rob_calls: []
+        deposit_calls: []
+        fetch_ap: 85
+        next_move_pos: .None
+        next_move_ap: 0
+        rob_coins: 1500
+        deposit_after_coins: 0
+        deposit_after_ap: 40
+        deposit_after_pos: Coord { x: 100, y: 100 }
+        deposit_keeps_bank_form: false
+    }
+}
+
+priv layer MockBot(st: std.sync.Shared<std.sync.Mutex<MockBotState>>): BotApi {
+    fn fetch_page(_params: std.Map<str, str>) -> PageState fails { BotError } {
+        let ap = std.sync.Shared.with_mutex(st) { mut s =>
+            s.fetch_calls = s.fetch_calls + 1u64
+            s.fetch_ap
+        }
+        mk_state(ap, 90, .Some(0), Coord { x: 100, y: 100 })
+    }
+
+    fn login() -> bool fails { BotError } {
+        true
+    }
+
+    fn move_to(x: i64, y: i64) -> PageState fails { BotError } {
+        let (pos, ap) = std.sync.Shared.with_mutex(st) { mut s =>
+            s.move_calls.push(Coord { x, y })
+            let p = s.next_move_pos ?? Coord { x, y }
+            (p, s.next_move_ap)
+        }
+        let state = mk_state(ap, 90, .Some(0), pos)
+        let cur = mk_cell(pos.x, pos.y, [], [], [])
+        cur.is_current = true
+        state.grid.insert(coord_key(pos.x, pos.y), move cur)
+        state
+    }
+
+    fn drink(_target: DrinkTarget, _z_token: Option<str>) -> DrinkResult fails { BotError } {
+        std.sync.Shared.with_mutex(st) { mut s =>
+            s.drink_calls = s.drink_calls + 1u64
+        }
+        DrinkResult {
+            state: mk_state(79, 90, .Some(0), Coord { x: 100, y: 100 })
+            pints: 5
+        }
+    }
+
+    fn rob(target: RobTarget, _z_token: Option<str>) -> RobResult fails { BotError } {
+        let coins = std.sync.Shared.with_mutex(st) { mut s =>
+            s.rob_calls.push(target.name.clone())
+            s.rob_coins
+        }
+        let state = mk_state(80, 90, .Some(coins), Coord { x: 100, y: 100 })
+        let cur = mk_cell(100, 100, ["Human"], [], [])
+        cur.is_current = true
+        state.grid.insert("100,100", move cur)
+        RobResult { state, coins }
+    }
+
+    fn fight(_target_name: str, _z_token: Option<str>) -> PageState fails { BotError } {
+        mk_state(80, 90, .Some(0), Coord { x: 100, y: 100 })
+    }
+
+    fn deposit(bank_form: BankForm, amount: i64, _z_token: Option<str>) -> PageState fails { BotError } {
+        let (after_coins, after_ap, pos, keep_bf) = std.sync.Shared.with_mutex(st) { mut s =>
+            s.deposit_calls.push(amount)
+            (s.deposit_after_coins, s.deposit_after_ap, s.deposit_after_pos, s.deposit_keeps_bank_form)
+        }
+        let state = mk_state(after_ap, 90, .Some(after_coins), pos)
+        if keep_bf {
+            state.bank_form = .Some(BankForm {
+                action: bank_form.action.clone()
+                amount_field: bank_form.amount_field.clone()
+                params: copy_str_map(bank_form.params)
+            })
+        }
+        let cur = mk_cell(pos.x, pos.y, [], [], [])
+        cur.is_current = true
+        state.grid.insert(coord_key(pos.x, pos.y), move cur)
+        let safe = mk_cell(pos.x + 1, pos.y, [], [], [])
+        state.grid.insert(coord_key(pos.x + 1, pos.y), move safe)
+        state
+    }
+}
+
+test "next_sweep_pos steps NE and bounces off north and south boundaries" {
+    let h = new_hunter(default_test_config())
+    assert next_sweep_pos(mut h, 100, 100) == Coord { x: 101, y: 99 }
+
+    let h2 = new_hunter(default_test_config())
+    assert next_sweep_pos(mut h2, 100, 1) == Coord { x: 101, y: 2 }
+    assert next_sweep_pos(mut h2, 101, 2) == Coord { x: 102, y: 3 }
+
+    let h3 = new_hunter(default_test_config())
+    assert next_sweep_pos(mut h3, 50, 200) == Coord { x: 51, y: 199 }
+}
+
+test "is_target_drained gates vampires by name and humans by sentinel" {
+    let p_get: std.Map<str, str> = std.Map.new()
+    p_get.insert("target", "Dracula")
+    let get_target = DrinkTarget { name: "Dracula", method: .Get, params: move p_get }
+
+    let p_post: std.Map<str, str> = std.Map.new()
+    p_post.insert("action", "drink")
+    p_post.insert("t", "0|0")
+    let post_target = DrinkTarget { name: "Human(0|0)", method: .Post, params: move p_post }
+
+    let drained: std.Set<str> = std.Set.new()
+    assert !is_target_drained(drained, get_target)
+    drained.insert("Dracula")
+    assert is_target_drained(drained, get_target)
+
+    let drained_h: std.Set<str> = std.Set.new()
+    assert !is_target_drained(drained_h, post_target)
+    drained_h.insert(HUMANS_DRAINED.clone())
+    assert is_target_drained(drained_h, post_target)
+}
+
+test "cell_score weights humans over vampires, zeroes drained and threatened cells" {
+    let h = new_hunter(default_test_config())
+    assert cell_score(h, mk_cell(10, 10, ["Human", "Human"], ["V1"], [])) == 23.0
+
+    mark_drained(mut h, 10, 10, HUMANS_DRAINED)
+    mark_drained(mut h, 10, 10, "V1")
+    assert cell_score(h, mk_cell(10, 10, ["Human", "Human"], ["V1"], [])) == 0.0
+
+    let h2 = new_hunter(default_test_config())
+    assert cell_score(h2, mk_cell(10, 10, ["Human", "Human"], ["V1"], ["Hunter"])) == 0.0
+    assert cell_score(h2, mk_cell(10, 10, ["Human"], [], ["Paladin"])) == 0.0
+    assert cell_score(h2, mk_cell(10, 10, [], ["V1"], ["Werewolf"])) == 0.0
+}
+
+test "pick_safe_move avoids threatened cells and picks a safe neighbor" {
+    let state = mk_state(50, 90, .Some(0), Coord { x: 10, y: 10 })
+    let cur = mk_cell(10, 10, [], [], [])
+    cur.is_current = true
+    state.grid.insert("10,10", move cur)
+    state.grid.insert("11,10", mk_cell(11, 10, ["Human"], [], ["Paladin"]))
+    state.grid.insert("10,11", mk_cell(10, 11, [], [], []))
+    assert pick_safe_move(state, 11, 10, false) == Coord { x: 10, y: 11 }
+}
+
+test "next_spiral_pos moves outward from center within map bounds" {
+    let h = new_hunter(default_test_config())
+    let pos = Coord { x: 100, y: 100 }
+    let visited: std.Set<str> = std.Set.new()
+    visited.insert(coord_key(pos.x, pos.y))
+    let i: u64 = 0
+    while i < 40 {
+        pos = next_spiral_pos(mut h, pos.x, pos.y)
+        assert pos.x >= 1
+        assert pos.x <= 200
+        assert pos.y >= 1
+        assert pos.y <= 200
+        visited.insert(coord_key(pos.x, pos.y))
+        i = i + 1
+    }
+    assert visited.len() > 20u64
+}
+
+test "step_toward steps one square toward target" {
+    assert step_toward(10, 10, 15, 7) == Coord { x: 11, y: 9 }
+    assert step_toward(10, 10, 10, 10) == Coord { x: 10, y: 10 }
+}
+
+test "coord_quadrant and coord_ring classify map coordinates" {
+    assert coord_quadrant(50, 50) == "NW"
+    assert coord_quadrant(150, 50) == "NE"
+    assert coord_quadrant(50, 150) == "SW"
+    assert coord_quadrant(150, 150) == "SE"
+    assert coord_ring(100, 100) == "center"
+    assert coord_ring(140, 100) == "mid"
+    assert coord_ring(180, 20) == "outer"
+}
+
+test "single-run wait_for_full exits immediately when AP is below target" {
+    let cfg = default_test_config()
+    cfg.single_run = true
+    let h = new_hunter(move cfg)
+    let m = new_metrics()?
+    defer close_metrics(move m)
+    let mock = default_mock_state()
+    mock.fetch_ap = 48
+    let shared = std.sync.Shared.new_mutex(move mock)
+    defer std.sync.Shared.release_mutex(move shared)
+    let stop = std.sync.Atomic.new(false)
+
+    provide { MockBot(shared), NoopHuntLog, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        hunter_run(mut h, true, m, stop)?
+    }
+
+    let calls = std.sync.Shared.with_mutex(shared) { mut s => s.fetch_calls }
+    assert calls == 1u64
+}
+
+test "wait_for_full_ap starts hunting when AP reaches MIN_AP_TO_HUNT" {
+    let cfg = default_test_config()
+    cfg.min_ap_to_hunt = 85
+    let h = new_hunter(move cfg)
+    let m = new_metrics()?
+    defer close_metrics(move m)
+    let mock = default_mock_state()
+    mock.fetch_ap = 85
+    let shared = std.sync.Shared.new_mutex(move mock)
+    defer std.sync.Shared.release_mutex(move shared)
+    let stop = std.sync.Atomic.new(false)
+
+    provide { MockBot(shared), NoopHuntLog, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        let ready = hunter_wait_for_full_ap(h, m, stop)?
+        assert ready
+    }
+
+    let calls = std.sync.Shared.with_mutex(shared) { mut s => s.fetch_calls }
+    assert calls == 1u64
+}
+
+test "thief mode robs rich vampires first, skips drinking, and banks above 5000" {
+    let cfg = default_test_config()
+    cfg.bot_mode = .Thief
+    cfg.bank_threshold = 5000
+    let h = new_hunter(move cfg)
+    let m = new_metrics()?
+    defer close_metrics(move m)
+    let mock = default_mock_state()
+    mock.rob_coins = 1500
+    mock.deposit_after_coins = 0
+    let shared = std.sync.Shared.new_mutex(move mock)
+    defer std.sync.Shared.release_mutex(move shared)
+
+    let state = mk_state(80, 90, .Some(0), Coord { x: 100, y: 100 })
+    let cur = mk_cell(100, 100, ["Human"], ["PoorVamp", "RichVamp"], [])
+    cur.is_current = true
+    let dp: std.Map<str, str> = std.Map.new()
+    dp.insert("action", "drink")
+    dp.insert("t", "0|0")
+    cur.drink_targets.push(DrinkTarget { name: "Human(0|0)", method: .Post, params: move dp })
+    let rp1: std.Map<str, str> = std.Map.new()
+    rp1.insert("target", "PoorVamp")
+    cur.rob_targets.push(RobTarget { name: "PoorVamp", action: .Rob, method: .Get, params: move rp1, is_rich: false })
+    let rp2: std.Map<str, str> = std.Map.new()
+    rp2.insert("target", "RichVamp")
+    cur.rob_targets.push(RobTarget { name: "RichVamp", action: .Rob, method: .Get, params: move rp2, is_rich: true })
+    state.grid.insert("100,100", move cur)
+
+    provide { MockBot(shared), NoopHuntLog, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        hunter_tick(mut h, move state, m)?
+
+        let bstate = mk_state(80, 90, .Some(5200), Coord { x: 100, y: 100 })
+        let bp: std.Map<str, str> = std.Map.new()
+        bp.insert("action", "deposit")
+        bstate.bank_form = .Some(BankForm { action: "deposit", amount_field: "amount", params: move bp })
+        hunter_tick(mut h, move bstate, m)?
+    }
+
+    let (drinks, rob_count, first_rob, dep_count, first_dep) = std.sync.Shared.with_mutex(shared) { mut s =>
+        let r0 = if s.rob_calls.len() > 0 { s.rob_calls[0].clone() } else { "" }
+        let d0 = if s.deposit_calls.len() > 0 { s.deposit_calls[0] } else { 0 }
+        (s.drink_calls, s.rob_calls.len(), r0, s.deposit_calls.len(), d0)
+    }
+    assert drinks == 0u64
+    assert rob_count == 1u64
+    assert first_rob == "RichVamp"
+    assert dep_count == 1u64
+    assert first_dep == 5200
+}
+
+test "relocates off a bank cell when AP=1 instead of banking or sleeping there" {
+    let bank = BANK_COORDS[0]
+    let bx = bank.x
+    let by = bank.y
+    let safe_x = bx + 1
+    let safe_y = by
+
+    let state = mk_state(1, 90, .Some(5000), Coord { x: bx, y: by })
+    let bp: std.Map<str, str> = std.Map.new()
+    bp.insert("action", "bank")
+    bp.insert("t", "deposit")
+    state.bank_form = .Some(BankForm { action: "bank", amount_field: "amount", params: move bp })
+    let cur = mk_cell(bx, by, ["Human"], [], [])
+    cur.is_current = true
+    state.grid.insert(coord_key(bx, by), move cur)
+    state.grid.insert(coord_key(safe_x, safe_y), mk_cell(safe_x, safe_y, [], [], []))
+
+    let h = new_hunter(default_test_config())
+    let m = new_metrics()?
+    defer close_metrics(move m)
+    let mock = default_mock_state()
+    mock.next_move_pos = .Some(Coord { x: safe_x, y: safe_y })
+    mock.next_move_ap = 0
+    let shared = std.sync.Shared.new_mutex(move mock)
+    defer std.sync.Shared.release_mutex(move shared)
+
+    provide { MockBot(shared), NoopHuntLog, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        hunter_tick(mut h, move state, m)?
+    }
+
+    let (dep_count, move_count, moved_to) = std.sync.Shared.with_mutex(shared) { mut s =>
+        let mc = if s.move_calls.len() > 0 { s.move_calls[0] } else { Coord { x: bx, y: by } }
+        (s.deposit_calls.len(), s.move_calls.len(), mc)
+    }
+    assert dep_count == 0u64
+    assert move_count == 1u64
+    assert moved_to.x != bx || moved_to.y != by
+    assert !is_unsafe_sleep_coord(moved_to.x, moved_to.y)
+}
+
+test "trips banking circuit breaker if deposit fails to reduce coins and leaves bank" {
+    let bank = BANK_COORDS[0]
+    let bx = bank.x
+    let by = bank.y
+    let safe_x = bx + 1
+    let safe_y = by
+
+    let h = new_hunter(default_test_config())
+    let m = new_metrics()?
+    defer close_metrics(move m)
+    let mock = default_mock_state()
+    mock.deposit_after_coins = 5832
+    mock.deposit_after_ap = 40
+    mock.deposit_after_pos = Coord { x: bx, y: by }
+    mock.deposit_keeps_bank_form = true
+    mock.next_move_pos = .Some(Coord { x: safe_x, y: safe_y })
+    mock.next_move_ap = 39
+    let shared = std.sync.Shared.new_mutex(move mock)
+    defer std.sync.Shared.release_mutex(move shared)
+
+    let state1 = mk_state(41, 90, .Some(2916), Coord { x: bx, y: by })
+    let bp1: std.Map<str, str> = std.Map.new()
+    bp1.insert("action", "bank")
+    bp1.insert("transtype", "deposit")
+    state1.bank_form = .Some(BankForm { action: "bank", amount_field: "amount", params: move bp1 })
+    let cur1 = mk_cell(bx, by, [], [], [])
+    cur1.is_current = true
+    state1.grid.insert(coord_key(bx, by), move cur1)
+    state1.grid.insert(coord_key(safe_x, safe_y), mk_cell(safe_x, safe_y, [], [], []))
+
+    provide { MockBot(shared), NoopHuntLog, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        hunter_tick(mut h, move state1, m)?
+    }
+
+    let (dep1, move1, moved_to) = std.sync.Shared.with_mutex(shared) { mut s =>
+        let mc = if s.move_calls.len() > 0 { s.move_calls[0] } else { Coord { x: bx, y: by } }
+        let d = s.deposit_calls.len()
+        let mv = s.move_calls.len()
+        s.deposit_calls = []
+        s.move_calls = []
+        (d, mv, mc)
+    }
+    assert dep1 == 1u64
+    assert move1 == 1u64
+    assert moved_to.x != bx || moved_to.y != by
+    assert !is_unsafe_sleep_coord(moved_to.x, moved_to.y)
+    assert h.banking_disabled
+
+    // Second tick on bank with high coins must NOT call deposit again
+    let state2 = mk_state(40, 90, .Some(5832), Coord { x: bx, y: by })
+    let bp2: std.Map<str, str> = std.Map.new()
+    bp2.insert("action", "bank")
+    bp2.insert("transtype", "deposit")
+    state2.bank_form = .Some(BankForm { action: "bank", amount_field: "amount", params: move bp2 })
+    let cur2 = mk_cell(bx, by, [], [], [])
+    cur2.is_current = true
+    state2.grid.insert(coord_key(bx, by), move cur2)
+    state2.grid.insert(coord_key(safe_x, safe_y), mk_cell(safe_x, safe_y, [], [], []))
+
+    provide { MockBot(shared), NoopHuntLog, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        hunter_tick(mut h, move state2, m)?
+    }
+
+    let dep2 = std.sync.Shared.with_mutex(shared) { mut s => s.deposit_calls.len() }
+    assert dep2 == 0u64
+}

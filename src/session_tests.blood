@@ -1,0 +1,50 @@
+namespace skeleton
+
+test "url_encode_component encodes spaces and reserved characters" {
+    assert url_encode_component("Van Helsing") == "Van+Helsing"
+    assert url_encode_component("0|0") == "0%7C0"
+    assert url_encode_component("abc-123_4.5~") == "abc-123_4.5~"
+}
+
+test "parse_antibot_challenge extracts colors, pixels, and field name" {
+    let html = "<script>anti_robot(Array(\"ff0000\",\"00ff00\"), 'abababab', 'ans_field')</script>"
+    let .Some(ch) = parse_antibot_challenge(html) else {
+        assert false
+        return
+    }
+    assert ch.colors.len() == 2
+    assert ch.colors[0] == "ff0000"
+    assert ch.colors[1] == "00ff00"
+    assert ch.pixel_str == "abababab"
+    assert ch.field_name == "ans_field"
+}
+
+test "render_antibot_png produces valid PNG bytes" {
+    let row = std.text.repeat("a", 96)
+    let png = render_antibot_png(["ff0000"], row)?
+    assert png.len() > 8
+    // PNG magic signature: 137 80 78 71 13 10 26 10
+    assert png[0] == 137u8
+    assert png[1] == 80u8
+    assert png[2] == 78u8
+    assert png[3] == 71u8
+}
+
+test "solve_antibot fails fast in headless mode without TTY" {
+    let html = "<script>anti_robot(Array(\"ff0000\"), 'aaaa', 'code')</script>"
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Fs.Empty,
+        std.sys.Stdio.Null,
+        std.sys.Process.Test,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+    } {
+        let failed_headless = try {
+            solve_antibot(html)?
+            false
+        } catch {
+            BotError { message } => message.contains("no interactive TTY")
+        }
+        assert failed_headless
+    }
+}

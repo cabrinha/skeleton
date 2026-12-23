@@ -1,0 +1,1641 @@
+namespace skeleton
+
+@derive(Copy, Eq)
+priv enum HttpMethod {
+    Get
+    Post
+}
+
+@derive(Copy, Eq)
+priv enum RobAction {
+    Rob
+    Steal
+}
+
+priv struct DrinkTarget {
+    pub name: str
+    pub method: HttpMethod
+    pub params: std.Map<str, str>
+}
+
+priv struct RobTarget {
+    pub name: str
+    pub action: RobAction
+    pub method: HttpMethod
+    pub params: std.Map<str, str>
+    pub is_rich: bool
+}
+
+priv struct BankForm {
+    pub action: str
+    pub amount_field: str
+    pub params: std.Map<str, str>
+}
+
+priv struct CellInfo {
+    pub coord: Coord
+    pub is_current: bool
+    pub cell_class: str
+    pub intersection_name: Option<str>
+    pub vampires: Vec<str>
+    pub humans: Vec<str>
+    pub drink_targets: Vec<DrinkTarget>
+    pub rob_targets: Vec<RobTarget>
+    pub hunters: Vec<str>
+    pub threats: Vec<str>
+}
+
+priv struct PageState {
+    pub logged_in: bool
+    pub ap: i64
+    pub max_ap: i64
+    pub coins: Option<i64>
+    pub position: Coord
+    pub z_token: Option<str>
+    pub bank_form: Option<BankForm>
+    pub grid: std.Map<str, CellInfo>
+}
+
+priv struct HtmlAttr {
+    pub name: str
+    pub value: str
+}
+
+priv enum HtmlNodeKind {
+    Element { tag: str, attrs: Vec<HtmlAttr> }
+    Text { data: str }
+}
+
+priv struct HtmlNode {
+    pub parent: Option<u64>
+    pub kind: HtmlNodeKind
+    pub children: Vec<u64>
+}
+
+priv struct HtmlDoc {
+    pub nodes: Vec<HtmlNode>
+}
+
+priv fn coord_key(x: i64, y: i64) -> str {
+    let b = std.text.Builder.new()
+    b.push_i64(x)
+    b.push_str(",")
+    b.push_i64(y)
+    b.finish()
+}
+
+priv fn is_void_tag(tag: str) -> bool {
+    tag == "input"
+        || tag == "br"
+        || tag == "hr"
+        || tag == "img"
+        || tag == "meta"
+        || tag == "link"
+        || tag == "area"
+        || tag == "base"
+        || tag == "col"
+        || tag == "embed"
+        || tag == "param"
+        || tag == "source"
+        || tag == "track"
+        || tag == "wbr"
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == 95u8
+}
+
+priv fn contains_ci(haystack: str, needle: str) -> bool {
+    if needle.len() == 0 {
+        return true
+    }
+    let h = std.text.ascii_lower_str(haystack)
+    let n = std.text.ascii_lower_str(needle)
+    h.contains(n)
+}
+
+priv fn find_ci_from(haystack: str, needle: str, from: u64) -> Option<u64> {
+    if needle.len() == 0 {
+        return .Some(from)
+    }
+    let h_len = haystack.len()
+    let n_len = needle.len()
+    if from + n_len > h_len {
+        return .None
+    }
+    let i = from
+    while i + n_len <= h_len {
+        let j: u64 = 0
+        let ok = true
+        while j < n_len {
+            if ascii_lower_byte(haystack.byte(i + j)) != ascii_lower_byte(needle.byte(j)) {
+                ok = false
+                break
+            }
+            j = j + 1
+        }
+        if ok {
+            return .Some(i)
+        }
+        i = i + 1
+    }
+    .None
+}
+
+priv fn decode_html_entities(s: str) -> str from {} {
+    if !s.contains("&") {
+        return s.clone()
+    }
+    let out = std.text.Builder.new()
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        if s.byte(i) == 38u8 {
+            if s.matches_at(i, "&amp;") {
+                out.push_str("&")
+                i = i + 5
+                continue
+            }
+            if s.matches_at(i, "&lt;") {
+                out.push_str("<")
+                i = i + 4
+                continue
+            }
+            if s.matches_at(i, "&gt;") {
+                out.push_str(">")
+                i = i + 4
+                continue
+            }
+            if s.matches_at(i, "&quot;") {
+                out.push_str("\"")
+                i = i + 6
+                continue
+            }
+            if s.matches_at(i, "&#39;") || s.matches_at(i, "&apos;") {
+                out.push_str("'")
+                if s.matches_at(i, "&#39;") { i = i + 5 } else { i = i + 6 }
+                continue
+            }
+            if s.matches_at(i, "&nbsp;") {
+                out.push_str(" ")
+                i = i + 6
+                continue
+            }
+        }
+        let next_i = i + 1
+        while next_i < n && !s.is_char_boundary(next_i) {
+            next_i = next_i + 1
+        }
+        out.push_str_range(s, i, next_i - i)
+        i = next_i
+    }
+    out.finish()
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 {
+        return .Some(b - 48u8)
+    }
+    if b >= 65u8 && b <= 70u8 {
+        return .Some(b - 55u8)
+    }
+    if b >= 97u8 && b <= 102u8 {
+        return .Some(b - 87u8)
+    }
+    .None
+}
+
+priv fn url_decode_component(raw: str) -> str {
+    let bytes: Vec<u8> = []
+    let i: u64 = 0
+    let n = raw.len()
+    while i < n {
+        let b = raw.byte(i)
+        if b == 43u8 {
+            bytes.push(32u8)
+            i = i + 1
+        } else if b == 37u8 && i + 2 < n {
+            if hex_val(raw.byte(i + 1)) is .Some(hi) {
+                if hex_val(raw.byte(i + 2)) is .Some(lo) {
+                    bytes.push(hi * 16u8 + lo)
+                    i = i + 3
+                    continue
+                }
+            }
+            bytes.push(b)
+            i = i + 1
+        } else {
+            bytes.push(b)
+            i = i + 1
+        }
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+priv fn slice_owned(s: str, from: u64, to: u64) -> str from {} {
+    if from >= to || from >= s.len() {
+        return ""
+    }
+    let end = if to > s.len() { s.len() } else { to }
+    let b = std.text.Builder.with_capacity(end - from)
+    let i = from
+    while i < end {
+        let next_i = i + 1
+        while next_i < end && !s.is_char_boundary(next_i) {
+            next_i = next_i + 1
+        }
+        b.push_str_range(s, i, next_i - i)
+        i = next_i
+    }
+    b.finish()
+}
+
+priv fn doc_add_child(mut doc: HtmlDoc, parent: u64, child: u64) {
+    doc.nodes[parent].children.push(child)
+}
+
+priv fn parse_html(html: str) -> HtmlDoc {
+    let nodes: Vec<HtmlNode> = []
+    nodes.push(HtmlNode {
+        parent: .None
+        kind: .Element { tag: "#root", attrs: [] }
+        children: []
+    })
+    let doc = HtmlDoc { nodes: move nodes }
+    let stack: Vec<u64> = [0u64]
+    let i: u64 = 0
+    let n = html.len()
+
+    while i < n {
+        if html.byte(i) == 60u8 {
+            // HTML comment <!-- ... -->
+            if html.matches_at(i, "<!--") {
+                let end = html.find_from("-->", i + 4) ?? n
+                i = if end < n { end + 3 } else { n }
+                continue
+            }
+            // Doctype or processing instruction <! ... > or <? ... >
+            if i + 1 < n && (html.byte(i + 1) == 33u8 || html.byte(i + 1) == 63u8) {
+                let end = html.find_from(">", i + 2) ?? n
+                i = if end < n { end + 1 } else { n }
+                continue
+            }
+            // Closing tag </tag>
+            if i + 1 < n && html.byte(i + 1) == 47u8 {
+                let j = i + 2
+                while j < n && std.text.is_ascii_space(html.byte(j)) {
+                    j = j + 1
+                }
+                let start = j
+                while j < n && (std.text.is_ascii_alnum(html.byte(j)) || html.byte(j) == 45u8 || html.byte(j) == 58u8) {
+                    j = j + 1
+                }
+                let close_tag = std.text.ascii_lower_str(slice_owned(html, start, j))
+                let end = html.find_from(">", j) ?? n
+                i = if end < n { end + 1 } else { n }
+
+                // Pop back to matching tag if present on stack
+                let found_idx: Option<u64> = .None
+                let k = stack.len()
+                while k > 1 {
+                    k = k - 1
+                    let node_id = stack[k]
+                    if doc.nodes[node_id].kind is .Element { tag, .. } {
+                        if tag == close_tag {
+                            found_idx = .Some(k)
+                            break
+                        }
+                    }
+                }
+                if found_idx is .Some(cut) {
+                    stack.truncate(cut)
+                }
+                continue
+            }
+            // Opening tag <tag ...>
+            if i + 1 < n && std.text.is_ascii_alpha(html.byte(i + 1)) {
+                let j = i + 1
+                let tag_start = j
+                while j < n && (std.text.is_ascii_alnum(html.byte(j)) || html.byte(j) == 45u8 || html.byte(j) == 58u8) {
+                    j = j + 1
+                }
+                let tag_name = std.text.ascii_lower_str(slice_owned(html, tag_start, j))
+                let attrs: Vec<HtmlAttr> = []
+                let self_closing = false
+
+                while j < n {
+                    while j < n && std.text.is_ascii_space(html.byte(j)) {
+                        j = j + 1
+                    }
+                    if j >= n {
+                        break
+                    }
+                    let ch = html.byte(j)
+                    if ch == 62u8 {
+                        j = j + 1
+                        break
+                    }
+                    if ch == 47u8 {
+                        self_closing = true
+                        j = j + 1
+                        if j < n && html.byte(j) == 62u8 {
+                            j = j + 1
+                            break
+                        }
+                        continue
+                    }
+                    // Attribute name
+                    let a_start = j
+                    while j < n {
+                        let b = html.byte(j)
+                        if std.text.is_ascii_space(b) || b == 61u8 || b == 62u8 || b == 47u8 {
+                            break
+                        }
+                        j = j + 1
+                    }
+                    let a_name = std.text.ascii_lower_str(slice_owned(html, a_start, j))
+                    while j < n && std.text.is_ascii_space(html.byte(j)) {
+                        j = j + 1
+                    }
+                    let a_val = ""
+                    if j < n && html.byte(j) == 61u8 {
+                        j = j + 1
+                        while j < n && std.text.is_ascii_space(html.byte(j)) {
+                            j = j + 1
+                        }
+                        if j < n && (html.byte(j) == 34u8 || html.byte(j) == 39u8) {
+                            let quote = html.byte(j)
+                            j = j + 1
+                            let v_start = j
+                            while j < n && html.byte(j) != quote {
+                                j = j + 1
+                            }
+                            a_val = decode_html_entities(slice_owned(html, v_start, j))
+                            if j < n && html.byte(j) == quote {
+                                j = j + 1
+                            }
+                        } else {
+                            let v_start = j
+                            while j < n {
+                                let b = html.byte(j)
+                                if std.text.is_ascii_space(b) || b == 62u8 {
+                                    break
+                                }
+                                j = j + 1
+                            }
+                            a_val = decode_html_entities(slice_owned(html, v_start, j))
+                        }
+                    }
+                    if a_name.len() > 0 {
+                        attrs.push(HtmlAttr { name: a_name, value: a_val })
+                    }
+                }
+
+                // Implicit HTML5 auto-close rules for <td>, <tr>, <option>
+                if tag_name == "td" || tag_name == "th" {
+                    let top_id = stack[stack.len() - 1]
+                    if doc.nodes[top_id].kind is .Element { tag, .. } {
+                        if tag == "td" || tag == "th" {
+                            stack.truncate(stack.len() - 1)
+                        }
+                    }
+                } else if tag_name == "tr" {
+                    while stack.len() > 1 {
+                        let top_id = stack[stack.len() - 1]
+                        if doc.nodes[top_id].kind is .Element { tag, .. } {
+                            if tag == "td" || tag == "th" || tag == "tr" {
+                                stack.truncate(stack.len() - 1)
+                                continue
+                            }
+                        }
+                        break
+                    }
+                } else if tag_name == "option" {
+                    let top_id = stack[stack.len() - 1]
+                    if doc.nodes[top_id].kind is .Element { tag, .. } {
+                        if tag == "option" {
+                            stack.truncate(stack.len() - 1)
+                        }
+                    }
+                }
+
+                let parent_id = stack[stack.len() - 1]
+                let new_id = doc.nodes.len()
+                let raw_tag = tag_name.clone()
+                doc.nodes.push(HtmlNode {
+                    parent: .Some(parent_id)
+                    kind: .Element { tag: tag_name, attrs: move attrs }
+                    children: []
+                })
+                doc_add_child(mut doc, parent_id, new_id)
+
+                if raw_tag == "script" || raw_tag == "style" {
+                    // Skip raw content until matching </script> or </style>
+                    let close_needle = if raw_tag == "script" { "</script>" } else { "</style>" }
+                    if find_ci_from(html, close_needle, j) is .Some(end_pos) {
+                        i = end_pos + close_needle.len()
+                    } else {
+                        i = n
+                    }
+                } else {
+                    if !self_closing && !is_void_tag(raw_tag) {
+                        stack.push(new_id)
+                    }
+                    i = j
+                }
+                continue
+            }
+        }
+
+        // Text node until next '<'
+        let t_start = i
+        i = i + 1
+        while i < n && html.byte(i) != 60u8 {
+            i = i + 1
+        }
+        let text_data = decode_html_entities(slice_owned(html, t_start, i))
+        let parent_id = stack[stack.len() - 1]
+        let new_id = doc.nodes.len()
+        doc.nodes.push(HtmlNode {
+            parent: .Some(parent_id)
+            kind: .Text { data: text_data }
+            children: []
+        })
+        doc_add_child(mut doc, parent_id, new_id)
+    }
+
+    doc
+}
+
+priv fn node_tag(doc: HtmlDoc, id: u64) -> Option<str> {
+    if doc.nodes[id].kind is .Element { tag, .. } {
+        return .Some(tag.clone())
+    }
+    .None
+}
+
+priv fn node_attr(doc: HtmlDoc, id: u64, name: str) -> Option<str> {
+    if doc.nodes[id].kind is .Element { attrs, .. } {
+        let i: u64 = 0
+        while i < attrs.len() {
+            if attrs[i].name == name {
+                return .Some(attrs[i].value.clone())
+            }
+            i = i + 1
+        }
+    }
+    .None
+}
+
+priv fn first_class_token(cls: str) -> str {
+    let trimmed = cls.trim()
+    if trimmed.len() == 0 {
+        return ""
+    }
+    let i: u64 = 0
+    while i < trimmed.len() && !std.text.is_ascii_space(trimmed.byte(i)) {
+        i = i + 1
+    }
+    trimmed[0..i].clone()
+}
+
+priv fn node_has_class(doc: HtmlDoc, id: u64, want: str) -> bool {
+    let .Some(cls) = node_attr(doc, id, "class") else {
+        return false
+    }
+    let i: u64 = 0
+    let n = cls.len()
+    while i < n {
+        while i < n && std.text.is_ascii_space(cls.byte(i)) {
+            i = i + 1
+        }
+        let start = i
+        while i < n && !std.text.is_ascii_space(cls.byte(i)) {
+            i = i + 1
+        }
+        if i > start {
+            let tok: view str = cls[start..i]
+            if tok == want {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn node_children(doc: HtmlDoc, id: u64) -> Vec<u64> {
+    doc.nodes[id].children.clone()
+}
+
+priv fn collect_descendants_by_tag(doc: HtmlDoc, root: u64, want_tag: str, mut out: Vec<u64>) {
+    let children = node_children(doc, root)
+    let i: u64 = 0
+    while i < children.len() {
+        let cid = children[i]
+        if doc.nodes[cid].kind is .Element { tag, .. } {
+            if tag == want_tag {
+                out.push(cid)
+            }
+            collect_descendants_by_tag(doc, cid, want_tag, mut out)
+        }
+        i = i + 1
+    }
+}
+
+priv fn collect_all_elements(doc: HtmlDoc, root: u64, mut out: Vec<u64>) {
+    let children = node_children(doc, root)
+    let i: u64 = 0
+    while i < children.len() {
+        let cid = children[i]
+        if doc.nodes[cid].kind is .Element { .. } {
+            out.push(cid)
+            collect_all_elements(doc, cid, mut out)
+        }
+        i = i + 1
+    }
+}
+
+priv fn append_node_text(doc: HtmlDoc, id: u64, mut out: std.text.Builder) {
+    match doc.nodes[id].kind {
+        .Text { data } => out.push_str(data)
+        .Element { .. } => {
+            let children = doc.nodes[id].children.view_of()
+            let i: u64 = 0
+            while i < children.len() {
+                append_node_text(doc, children[i], mut out)
+                i = i + 1
+            }
+        }
+    }
+}
+
+priv fn node_text(doc: HtmlDoc, id: u64) -> str {
+    let out = std.text.Builder.new()
+    append_node_text(doc, id, mut out)
+    out.finish()
+}
+
+priv fn append_non_link_text(doc: HtmlDoc, id: u64, is_root: bool, mut out: std.text.Builder) {
+    match doc.nodes[id].kind {
+        .Text { data } => out.push_str(data)
+        .Element { tag, .. } => {
+            if !is_root {
+                if tag == "a" || tag == "form" || tag == "b" {
+                    return
+                }
+                if tag == "span" && (node_has_class(doc, id, "intersect") || node_has_class(doc, id, "human")) {
+                    return
+                }
+            }
+            let children = doc.nodes[id].children.view_of()
+            let i: u64 = 0
+            while i < children.len() {
+                append_non_link_text(doc, children[i], false, mut out)
+                i = i + 1
+            }
+        }
+    }
+}
+
+priv fn node_non_link_text(doc: HtmlDoc, id: u64) -> str {
+    let out = std.text.Builder.new()
+    append_non_link_text(doc, id, true, mut out)
+    out.finish()
+}
+
+priv fn style_is_rich(style: str) -> bool {
+    if contains_ci(style, "yellow") || contains_ci(style, "#ffff44") {
+        return true
+    }
+    let pos: u64 = 0
+    while find_ci_from(style, "#ff0", pos) is .Some(at) {
+        let after = at + 4
+        if after >= style.len() || !is_word_byte(style.byte(after)) {
+            return true
+        }
+        pos = after
+    }
+    false
+}
+
+priv fn has_rich_highlight(doc: HtmlDoc, id: u64) -> bool {
+    if node_has_class(doc, id, "rich") {
+        return true
+    }
+    // Check ancestors
+    let cur = doc.nodes[id].parent
+    while cur is .Some(pid) {
+        if node_has_class(doc, pid, "rich") {
+            return true
+        }
+        cur = doc.nodes[pid].parent
+    }
+    // Check own style
+    if node_attr(doc, id, "style") is .Some(st) {
+        if style_is_rich(st) {
+            return true
+        }
+    }
+    // Check descendants for .rich or rich style
+    let desc: Vec<u64> = []
+    collect_all_elements(doc, id, mut desc)
+    let i: u64 = 0
+    while i < desc.len() {
+        let did = desc[i]
+        if node_has_class(doc, did, "rich") {
+            return true
+        }
+        if node_attr(doc, did, "style") is .Some(st) {
+            if style_is_rich(st) {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    false
+}
+
+priv fn parse_number_with_commas(s: str, start: u64) -> Option<(i64, u64)> {
+    let n = s.len()
+    if start >= n || !std.text.is_ascii_digit(s.byte(start)) {
+        return .None
+    }
+    let b = std.text.Builder.new()
+    let i = start
+    while i < n {
+        let c = s.byte(i)
+        if std.text.is_ascii_digit(c) {
+            b.push_byte(c)
+            i = i + 1
+        } else if c == 44u8 {
+            i = i + 1
+        } else {
+            break
+        }
+    }
+    let digits = b.finish()
+    let val = std.text.parse_i64(digits) catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None
+    }
+    .Some((val, i))
+}
+
+priv fn parse_plain_i64(s: str) -> Option<i64> {
+    let t = s.trim()
+    if t.len() == 0 {
+        return .None
+    }
+    let val = std.text.parse_i64(t) catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None
+    }
+    .Some(val)
+}
+
+priv fn extract_z_token(href: str) -> Option<str> {
+    let n = href.len()
+    let i: u64 = 0
+    while i + 3 <= n {
+        let c = href.byte(i)
+        if (c == 63u8 || c == 38u8) && href.byte(i + 1) == 122u8 && href.byte(i + 2) == 61u8 {
+            let start = i + 3
+            let j = start
+            while j < n && std.text.is_ascii_digit(href.byte(j)) {
+                j = j + 1
+            }
+            if j > start {
+                return .Some(href[start..j].clone())
+            }
+        }
+        i = i + 1
+    }
+    .None
+}
+
+priv fn extract_query_param(href: str, key: str) -> Option<str> {
+    let needle = std.text.Builder.new()
+    needle.push_str(key)
+    needle.push_str("=")
+    let pat = needle.finish()
+    let pos: u64 = 0
+    while find_ci_from(href, pat, pos) is .Some(at) {
+        let valid_start = at == 0 || href.byte(at - 1) == 63u8 || href.byte(at - 1) == 38u8
+        let val_start = at + pat.len()
+        if valid_start {
+            let j = val_start
+            while j < href.len() && href.byte(j) != 38u8 && !std.text.is_ascii_space(href.byte(j)) {
+                j = j + 1
+            }
+            if j > val_start {
+                return .Some(href[val_start..j].clone())
+            }
+        }
+        pos = val_start
+    }
+    .None
+}
+
+priv fn extract_ap_from_text(text: str) -> Option<(i64, i64)> {
+    let .Some(at) = find_ci_from(text, "Action Points:", 0) else {
+        return .None
+    }
+    let i = at + 14
+    let n = text.len()
+    while i < n && std.text.is_ascii_space(text.byte(i)) {
+        i = i + 1
+    }
+    let d1_start = i
+    while i < n && std.text.is_ascii_digit(text.byte(i)) {
+        i = i + 1
+    }
+    if i == d1_start {
+        return .None
+    }
+    let ap_str = text[d1_start..i]
+    while i < n && std.text.is_ascii_space(text.byte(i)) {
+        i = i + 1
+    }
+    if i >= n || text.byte(i) != 47u8 {
+        return .None
+    }
+    i = i + 1
+    while i < n && std.text.is_ascii_space(text.byte(i)) {
+        i = i + 1
+    }
+    let d2_start = i
+    while i < n && std.text.is_ascii_digit(text.byte(i)) {
+        i = i + 1
+    }
+    if i == d2_start {
+        return .None
+    }
+    let max_str = text[d2_start..i]
+    let .Some(ap) = parse_plain_i64(ap_str) else { return .None }
+    let .Some(max_ap) = parse_plain_i64(max_str) else { return .None }
+    .Some((ap, max_ap))
+}
+
+priv fn extract_coins_from_text(text: str) -> Option<i64> {
+    if contains_ci(text, "bank") {
+        return .None
+    }
+    let n = text.len()
+    // Pattern 1: \bCoins?:\s*(\d[\d,]*)
+    let pos: u64 = 0
+    while find_ci_from(text, "coin", pos) is .Some(at) {
+        let word_start = at == 0 || !is_word_byte(text.byte(at - 1))
+        let j = at + 4
+        if j < n && ascii_lower_byte(text.byte(j)) == 115u8 {
+            j = j + 1
+        }
+        if word_start && j < n && text.byte(j) == 58u8 {
+            j = j + 1
+            while j < n && std.text.is_ascii_space(text.byte(j)) {
+                j = j + 1
+            }
+            if parse_number_with_commas(text, j) is .Some((val, _)) {
+                return .Some(val)
+            }
+        }
+        pos = at + 4
+    }
+    // Pattern 2: You have\s+(\d[\d,]*)\s+coins?
+    pos = 0
+    while find_ci_from(text, "you have", pos) is .Some(at) {
+        let j = at + 8
+        if j < n && std.text.is_ascii_space(text.byte(j)) {
+            while j < n && std.text.is_ascii_space(text.byte(j)) {
+                j = j + 1
+            }
+            if parse_number_with_commas(text, j) is .Some((val, after_num)) {
+                let k = after_num
+                if k < n && std.text.is_ascii_space(text.byte(k)) {
+                    while k < n && std.text.is_ascii_space(text.byte(k)) {
+                        k = k + 1
+                    }
+                    if k + 4 <= n && std.text.eq_ignore_ascii_case(text[k..k + 4], "coin") {
+                        return .Some(val)
+                    }
+                }
+            }
+        }
+        pos = at + 8
+    }
+    .None
+}
+
+priv fn contains_word_ci(text: str, word: str) -> bool {
+    let n = text.len()
+    let wlen = word.len()
+    let pos: u64 = 0
+    while find_ci_from(text, word, pos) is .Some(at) {
+        let left_ok = at == 0 || !is_word_byte(text.byte(at - 1))
+        let after = at + wlen
+        let right_ok = if after >= n {
+            true
+        } else if ascii_lower_byte(text.byte(after)) == 115u8 {
+            after + 1 >= n || !is_word_byte(text.byte(after + 1))
+        } else {
+            !is_word_byte(text.byte(after))
+        }
+        if left_ok && right_ok {
+            return true
+        }
+        pos = at + 1
+    }
+    false
+}
+
+priv fn vec_contains_str(xs: Vec<str>, target: str) -> bool {
+    let i: u64 = 0
+    while i < xs.len() {
+        if xs[i] == target {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+priv fn strip_human_parens(raw: str) -> str {
+    let out = std.text.Builder.new()
+    let i: u64 = 0
+    let n = raw.len()
+    while i < n {
+        let b = raw.byte(i)
+        if b == 40u8 {
+            // Check for (\d+)
+            let j = i + 1
+            while j < n && std.text.is_ascii_digit(raw.byte(j)) {
+                j = j + 1
+            }
+            if j > i + 1 && j < n && raw.byte(j) == 41u8 {
+                i = j + 1
+                continue
+            }
+            i = i + 1
+            continue
+        }
+        if b == 41u8 {
+            i = i + 1
+            continue
+        }
+        let next_i = i + 1
+        while next_i < n && !raw.is_char_boundary(next_i) {
+            next_i = next_i + 1
+        }
+        out.push_str_range(raw, i, next_i - i)
+        i = next_i
+    }
+    out.finish().trim()
+}
+
+priv fn find_form_input_val(doc: HtmlDoc, form_id: u64, input_name: str) -> Option<str> {
+    let inputs: Vec<u64> = []
+    collect_descendants_by_tag(doc, form_id, "input", mut inputs)
+    let i: u64 = 0
+    while i < inputs.len() {
+        if node_attr(doc, inputs[i], "name") is .Some(n) {
+            if n == input_name {
+                return .Some(node_attr(doc, inputs[i], "value") ?? "")
+            }
+        }
+        i = i + 1
+    }
+    .None
+}
+
+priv fn parse_bank_form(doc: HtmlDoc) -> Option<BankForm> {
+    let forms: Vec<u64> = []
+    collect_descendants_by_tag(doc, 0u64, "form", mut forms)
+    let fi: u64 = 0
+    while fi < forms.len() {
+        let fid = forms[fi]
+        fi = fi + 1
+        let action_val = find_form_input_val(doc, fid, "action") ?? ""
+        let is_bank = std.text.eq_ignore_ascii_case(action_val, "bank")
+        let is_deposit = std.text.eq_ignore_ascii_case(action_val, "deposit")
+        if !is_bank && !is_deposit {
+            continue
+        }
+
+        let params: std.Map<str, str> = std.Map.new()
+        let amount_field = "amount"
+        let has_withdraw_submit = false
+
+        let inputs: Vec<u64> = []
+        collect_descendants_by_tag(doc, fid, "input", mut inputs)
+        let ii: u64 = 0
+        while ii < inputs.len() {
+            let iid = inputs[ii]
+            ii = ii + 1
+            let name = node_attr(doc, iid, "name") ?? ""
+            let itype = std.text.ascii_lower_str(node_attr(doc, iid, "type") ?? "")
+            let val = node_attr(doc, iid, "value") ?? ""
+            if itype == "submit" && contains_ci(val, "withdraw") {
+                has_withdraw_submit = true
+                break
+            }
+            if name.len() == 0 {
+                continue
+            }
+            if itype == "text"
+                || itype == "number"
+                || contains_ci(name, "amount")
+                || contains_ci(name, "coins")
+                || contains_ci(name, "deposit")
+            {
+                amount_field = name
+            } else if itype != "submit" && itype != "button" {
+                params.insert(name, val)
+            }
+        }
+        if has_withdraw_submit {
+            continue
+        }
+
+        let selects: Vec<u64> = []
+        collect_descendants_by_tag(doc, fid, "select", mut selects)
+        let found_deposit_select = false
+        let has_non_deposit_select = false
+
+        let si: u64 = 0
+        while si < selects.len() {
+            let sid = selects[si]
+            si = si + 1
+            let sel_name = node_attr(doc, sid, "name") ?? ""
+            if sel_name.len() == 0 {
+                continue
+            }
+            let opts: Vec<u64> = []
+            collect_descendants_by_tag(doc, sid, "option", mut opts)
+            let deposit_val: Option<str> = .None
+            let oi: u64 = 0
+            while oi < opts.len() {
+                let oid = opts[oi]
+                oi = oi + 1
+                let opt_text = node_text(doc, oid).trim()
+                let opt_val = node_attr(doc, oid, "value") ?? opt_text.clone()
+                if (std.text.eq_ignore_ascii_case(opt_text, "deposit")
+                    || std.text.eq_ignore_ascii_case(opt_val, "deposit"))
+                    && !contains_ci(opt_val, "withdraw")
+                    && !contains_ci(opt_text, "withdraw")
+                {
+                    deposit_val = .Some(opt_val)
+                    break
+                }
+            }
+            if deposit_val is .Some(dv) {
+                params.insert(sel_name, dv)
+                found_deposit_select = true
+            } else {
+                has_non_deposit_select = true
+            }
+        }
+
+        if has_non_deposit_select {
+            continue
+        }
+        if is_bank && !found_deposit_select {
+            continue
+        }
+
+        return .Some(BankForm {
+            action: action_val
+            amount_field
+            params: move params
+        })
+    }
+    .None
+}
+
+priv fn sort_unique_i64(mut xs: Vec<i64>) -> Vec<i64> {
+    // Simple insertion sort + dedup (at most 9 elements in a 3x3 grid)
+    let i: u64 = 1
+    while i < xs.len() {
+        let key = xs[i]
+        let j = i
+        while j > 0 && xs[j - 1] > key {
+            xs[j] = xs[j - 1]
+            j = j - 1
+        }
+        xs[j] = key
+        i = i + 1
+    }
+    let out: Vec<i64> = []
+    let k: u64 = 0
+    while k < xs.len() {
+        if out.len() == 0 || out[out.len() - 1] != xs[k] {
+            out.push(xs[k])
+        }
+        k = k + 1
+    }
+    out
+}
+
+priv fn parse_page(html: str, self_name: str) -> PageState {
+    let doc = parse_html(html)
+
+    // Logged-in check: no <input name="passwd"> and contains "Action Points:"
+    let has_passwd = false
+    let all_inputs: Vec<u64> = []
+    collect_descendants_by_tag(doc, 0u64, "input", mut all_inputs)
+    let ii: u64 = 0
+    while ii < all_inputs.len() {
+        if node_attr(doc, all_inputs[ii], "name") is .Some(n) {
+            if n == "passwd" {
+                has_passwd = true
+                break
+            }
+        }
+        ii = ii + 1
+    }
+    let logged_in = !has_passwd && html.contains("Action Points:")
+
+    // z-token from first <a href> with ?z= or &z=
+    let z_token: Option<str> = .None
+    let all_links: Vec<u64> = []
+    collect_descendants_by_tag(doc, 0u64, "a", mut all_links)
+    let li: u64 = 0
+    while li < all_links.len() {
+        if node_attr(doc, all_links[li], "href") is .Some(href) {
+            if extract_z_token(href) is .Some(tok) {
+                z_token = .Some(tok)
+                break
+            }
+        }
+        li = li + 1
+    }
+
+    // AP & Coins from text nodes
+    let ap: i64 = 0
+    let max_ap: i64 = 90
+    let coins: Option<i64> = .None
+    let ni: u64 = 0
+    while ni < doc.nodes.len() {
+        if doc.nodes[ni].kind is .Text { data } {
+            if extract_ap_from_text(data) is .Some((a, m)) {
+                ap = a
+                max_ap = m
+            }
+            if coins is .None {
+                if extract_coins_from_text(data) is .Some(c) {
+                    coins = .Some(c)
+                }
+            }
+            if ap > 0 && coins is .Some(_) {
+                break
+            }
+        }
+        ni = ni + 1
+    }
+
+    let bank_form = parse_bank_form(doc)
+
+    // Game table — first <table> inside the bordered <div> containing "Action Points:"
+    let table_id: Option<u64> = .None
+    let divs: Vec<u64> = []
+    collect_descendants_by_tag(doc, 0u64, "div", mut divs)
+    let di: u64 = 0
+    while di < divs.len() {
+        let did = divs[di]
+        let style = node_attr(doc, did, "style") ?? ""
+        if contains_ci(style, "border") && node_text(doc, did).contains("Action Points:") {
+            let tables: Vec<u64> = []
+            collect_descendants_by_tag(doc, did, "table", mut tables)
+            if tables.len() > 0 {
+                table_id = .Some(tables[0])
+                break
+            }
+        }
+        di = di + 1
+    }
+
+    let cx: i64 = 0
+    let cy: i64 = 0
+    let grid: std.Map<str, CellInfo> = std.Map.new()
+
+    if table_id is .Some(tid) {
+        let form_x: std.Map<str, i64> = std.Map.new()
+        let form_y: std.Map<str, i64> = std.Map.new()
+        let xs_raw: Vec<i64> = []
+        let ys_raw: Vec<i64> = []
+        let cur_r: i64 = -1
+        let cur_c: i64 = -1
+
+        let trs: Vec<u64> = []
+        collect_descendants_by_tag(doc, tid, "tr", mut trs)
+        let r: u64 = 0
+        while r < trs.len() {
+            let tr_children = node_children(doc, trs[r])
+            let c: i64 = 0
+            let ci: u64 = 0
+            while ci < tr_children.len() {
+                let cid = tr_children[ci]
+                ci = ci + 1
+                if node_tag(doc, cid) is .Some(t) {
+                    if t != "td" {
+                        continue
+                    }
+                    let x_opt = find_form_input_val(doc, cid, "x")
+                    let y_opt = find_form_input_val(doc, cid, "y")
+                    if x_opt is .Some(xv) {
+                        if y_opt is .Some(yv) {
+                            let xi = parse_plain_i64(xv) ?? 0
+                            let yi = parse_plain_i64(yv) ?? 0
+                            let rc_key = coord_key(r.to_i64(), c)
+                            form_x.insert(rc_key.clone(), xi)
+                            form_y.insert(rc_key, yi)
+                            xs_raw.push(xi)
+                            ys_raw.push(yi)
+                        }
+                    } else {
+                        let cls = first_class_token(node_attr(doc, cid, "class") ?? "")
+                        if cls != "cityblock" && !contains_ci(node_text(doc, cid), "City Limits") {
+                            cur_r = r.to_i64()
+                            cur_c = c
+                        }
+                    }
+                    c = c + 1
+                }
+            }
+            r = r + 1
+        }
+
+        let right_key = coord_key(cur_r, cur_c + 1)
+        let left_key = coord_key(cur_r, cur_c - 1)
+        let down_key = coord_key(cur_r + 1, cur_c)
+        let up_key = coord_key(cur_r - 1, cur_c)
+
+        if (try form_x.get(right_key)).ok() is .Some(rx) {
+            cx = rx - 1
+            cy = form_y.get(right_key) ?? 0
+        } else if (try form_x.get(left_key)).ok() is .Some(lx) {
+            cx = lx + 1
+            cy = form_y.get(left_key) ?? 0
+        } else if (try form_y.get(down_key)).ok() is .Some(dyv) {
+            cx = form_x.get(down_key) ?? 0
+            cy = dyv - 1
+        } else if (try form_y.get(up_key)).ok() is .Some(uyv) {
+            cx = form_x.get(up_key) ?? 0
+            cy = uyv + 1
+        } else {
+            let xs = sort_unique_i64(mut xs_raw)
+            let ys = sort_unique_i64(mut ys_raw)
+            cx = if xs.len() > 0 { xs[xs.len() / 2] } else { 0 }
+            cy = if ys.len() > 0 { ys[ys.len() / 2] } else { 0 }
+        }
+
+        // Parse each <td> in the game table
+        let tds: Vec<u64> = []
+        collect_descendants_by_tag(doc, tid, "td", mut tds)
+        let ti: u64 = 0
+        while ti < tds.len() {
+            let td_id = tds[ti]
+            ti = ti + 1
+
+            let raw_cls = first_class_token(node_attr(doc, td_id, "class") ?? "")
+            let cell_class = if raw_cls.len() > 0 { raw_cls } else { "unknown" }
+
+            let cell_x: i64 = 0
+            let cell_y: i64 = 0
+            let is_current = false
+
+            if find_form_input_val(doc, td_id, "x") is .Some(xv) {
+                cell_x = parse_plain_i64(xv) ?? 0
+                cell_y = parse_plain_i64(find_form_input_val(doc, td_id, "y") ?? "") ?? 0
+                is_current = false
+            } else {
+                if cell_class == "cityblock" || contains_ci(node_text(doc, td_id), "City Limits") {
+                    continue
+                }
+                cell_x = cx
+                cell_y = cy
+                is_current = true
+            }
+
+            // Intersection name: first <span class="intersect">
+            let intersection_name: Option<str> = .None
+            let spans: Vec<u64> = []
+            collect_descendants_by_tag(doc, td_id, "span", mut spans)
+            let humans: Vec<str> = []
+            let spi: u64 = 0
+            while spi < spans.len() {
+                let sp_id = spans[spi]
+                spi = spi + 1
+                if intersection_name is .None && node_has_class(doc, sp_id, "intersect") {
+                    let itext = node_text(doc, sp_id).trim()
+                    if itext.len() > 0 {
+                        intersection_name = .Some(itext)
+                    }
+                }
+                if node_has_class(doc, sp_id, "human") {
+                    let hname = strip_human_parens(node_text(doc, sp_id))
+                    if hname.len() > 0 {
+                        humans.push(hname)
+                    }
+                }
+            }
+
+            let vampires: Vec<str> = []
+            let drink_targets: Vec<DrinkTarget> = []
+            let seen_drink: std.Set<str> = std.Set.new()
+            let rob_targets: Vec<RobTarget> = []
+            let seen_rob: std.Set<str> = std.Set.new()
+            let hunters: Vec<str> = []
+
+            let td_links: Vec<u64> = []
+            collect_descendants_by_tag(doc, td_id, "a", mut td_links)
+            let tli: u64 = 0
+            while tli < td_links.len() {
+                let aid = td_links[tli]
+                tli = tli + 1
+                let href = node_attr(doc, aid, "href") ?? ""
+
+                // Vampires via viewvamp
+                if href.contains("viewvamp") {
+                    let vname = node_text(doc, aid).trim()
+                    if vname.len() > 0 && vname != self_name {
+                        vampires.push(vname)
+                    }
+                }
+
+                // GET drink links
+                if href.contains("action=drink") {
+                    if extract_query_param(href, "target") is .Some(raw_t) {
+                        let dname = url_decode_component(raw_t)
+                        if !seen_drink.contains(dname) {
+                            let p: std.Map<str, str> = std.Map.new()
+                            p.insert("target", dname.clone())
+                            seen_drink.insert(dname.clone())
+                            drink_targets.push(DrinkTarget {
+                                name: dname
+                                method: .Get
+                                params: move p
+                            })
+                        }
+                    }
+                }
+
+                // GET rob/steal links
+                if contains_ci(href, "action=rob") || contains_ci(href, "action=steal") {
+                    let act_opt = extract_query_param(href, "action")
+                    let tgt_opt = extract_query_param(href, "target")
+                    if act_opt is .Some(act_raw) {
+                        if tgt_opt is .Some(tgt_raw) {
+                            let is_rob = std.text.eq_ignore_ascii_case(act_raw, "rob")
+                            let is_steal = std.text.eq_ignore_ascii_case(act_raw, "steal")
+                            if is_rob || is_steal {
+                                let rname = url_decode_component(tgt_raw)
+                                if !seen_rob.contains(rname) {
+                                    let p: std.Map<str, str> = std.Map.new()
+                                    p.insert("target", rname.clone())
+                                    seen_rob.insert(rname.clone())
+                                    rob_targets.push(RobTarget {
+                                        name: rname
+                                        action: if is_steal { .Steal } else { .Rob }
+                                        method: .Get
+                                        params: move p
+                                        is_rich: has_rich_highlight(doc, aid)
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Hunters: fight/attack/kill links
+                if href.contains("action=fight") || href.contains("action=attack") || href.contains("action=kill") {
+                    if extract_query_param(href, "target") is .Some(raw_h) {
+                        let hname = url_decode_component(raw_h)
+                        if !vec_contains_str(hunters, hname) {
+                            hunters.push(hname)
+                        }
+                    }
+                }
+            }
+
+            // POST forms inside <td>: drink and rob/steal
+            let td_forms: Vec<u64> = []
+            collect_descendants_by_tag(doc, td_id, "form", mut td_forms)
+            let tfi: u64 = 0
+            while tfi < td_forms.len() {
+                let fid = td_forms[tfi]
+                tfi = tfi + 1
+                let act = find_form_input_val(doc, fid, "action") ?? ""
+
+                if act == "drink" {
+                    if find_form_input_val(doc, fid, "t") is .Some(t_val) {
+                        let b = std.text.Builder.new()
+                        b.push_str("Human(")
+                        b.push_str(t_val)
+                        b.push_str(")")
+                        let dname = b.finish()
+                        if !seen_drink.contains(dname) {
+                            let p: std.Map<str, str> = std.Map.new()
+                            p.insert("action", "drink")
+                            p.insert("t", t_val)
+                            seen_drink.insert(dname.clone())
+                            drink_targets.push(DrinkTarget {
+                                name: dname
+                                method: .Post
+                                params: move p
+                            })
+                        }
+                    } else if find_form_input_val(doc, fid, "target") is .Some(target_val) {
+                        if !seen_drink.contains(target_val) {
+                            let p: std.Map<str, str> = std.Map.new()
+                            p.insert("action", "drink")
+                            p.insert("target", target_val.clone())
+                            seen_drink.insert(target_val.clone())
+                            drink_targets.push(DrinkTarget {
+                                name: target_val
+                                method: .Post
+                                params: move p
+                            })
+                        }
+                    }
+                } else if std.text.eq_ignore_ascii_case(act, "rob") || std.text.eq_ignore_ascii_case(act, "steal") {
+                    let rname = find_form_input_val(doc, fid, "target") ?? ""
+                    if rname.len() > 0 && !seen_rob.contains(rname) {
+                        let p: std.Map<str, str> = std.Map.new()
+                        let finputs: Vec<u64> = []
+                        collect_descendants_by_tag(doc, fid, "input", mut finputs)
+                        let fii: u64 = 0
+                        while fii < finputs.len() {
+                            if node_attr(doc, finputs[fii], "name") is .Some(k) {
+                                if k.len() > 0 {
+                                    p.insert(k, node_attr(doc, finputs[fii], "value") ?? "")
+                                }
+                            }
+                            fii = fii + 1
+                        }
+                        seen_rob.insert(rname.clone())
+                        rob_targets.push(RobTarget {
+                            name: rname
+                            action: if std.text.eq_ignore_ascii_case(act, "steal") { .Steal } else { .Rob }
+                            method: .Post
+                            params: move p
+                            is_rich: has_rich_highlight(doc, fid)
+                        })
+                    }
+                }
+            }
+
+            // Threats: hunters + class-based + non-link text
+            let threats: Vec<str> = hunters.clone()
+            let td_elems: Vec<u64> = []
+            collect_all_elements(doc, td_id, mut td_elems)
+            let tei: u64 = 0
+            while tei < td_elems.len() {
+                let eid = td_elems[tei]
+                tei = tei + 1
+                if node_attr(doc, eid, "class") is .Some(cls) {
+                    if contains_ci(cls, "hunter") || contains_ci(cls, "paladin") || contains_ci(cls, "werewolf") {
+                        let t_txt = node_text(doc, eid).trim()
+                        let label = if t_txt.len() > 0 { t_txt } else { cls.trim() }
+                        if label.len() > 0 && !vec_contains_str(threats, label) {
+                            threats.push(label)
+                        }
+                    }
+                }
+            }
+            let non_link = node_non_link_text(doc, td_id)
+            let threat_kinds: [str; 3] = ["Hunter", "Paladin", "Werewolf"]
+            let ki: u64 = 0
+            while ki < 3 {
+                let kind = threat_kinds[ki]
+                if contains_word_ci(non_link, kind) && !vec_contains_str(threats, kind) {
+                    threats.push(kind.clone())
+                }
+                ki = ki + 1
+            }
+
+            let cell_key = coord_key(cell_x, cell_y)
+            grid.insert(cell_key, CellInfo {
+                coord: Coord { x: cell_x, y: cell_y }
+                is_current
+                cell_class
+                intersection_name
+                vampires: move vampires
+                humans: move humans
+                drink_targets: move drink_targets
+                rob_targets: move rob_targets
+                hunters: move hunters
+                threats: move threats
+            })
+        }
+    }
+
+    PageState {
+        logged_in
+        ap
+        max_ap
+        coins
+        position: Coord { x: cx, y: cy }
+        z_token
+        bank_form
+        grid: move grid
+    }
+}
+
+priv fn split_html_lines(html: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    let n = html.len()
+    while i < n {
+        if html.byte(i) == 10u8 {
+            lines.push(html[start..i].clone())
+            i = i + 1
+            start = i
+            continue
+        }
+        if html.byte(i) == 60u8 && i + 3 < n
+            && ascii_lower_byte(html.byte(i + 1)) == 98u8
+            && ascii_lower_byte(html.byte(i + 2)) == 114u8
+        {
+            let j = i + 3
+            while j < n && std.text.is_ascii_space(html.byte(j)) {
+                j = j + 1
+            }
+            if j < n && html.byte(j) == 47u8 {
+                j = j + 1
+            }
+            if j < n && html.byte(j) == 62u8 {
+                lines.push(html[start..i].clone())
+                i = j + 1
+                start = i
+                continue
+            }
+        }
+        i = i + 1
+    }
+    if start <= n {
+        lines.push(html[start..n].clone())
+    }
+    lines
+}
+
+priv fn parse_pints(html: str) -> i64 {
+    let lines = split_html_lines(html)
+    let li: u64 = 0
+    while li < lines.len() {
+        let line = lines[li]
+        li = li + 1
+        if contains_ci(line, "have drunk") {
+            continue
+        }
+        let n = line.len()
+        let i: u64 = 0
+        while i < n {
+            if std.text.is_ascii_digit(line.byte(i)) {
+                let d_start = i
+                while i < n && std.text.is_ascii_digit(line.byte(i)) {
+                    i = i + 1
+                }
+                let j = i
+                if j < n && std.text.is_ascii_space(line.byte(j)) {
+                    while j < n && std.text.is_ascii_space(line.byte(j)) {
+                        j = j + 1
+                    }
+                    if j + 4 <= n && std.text.eq_ignore_ascii_case(line[j..j + 4], "pint") {
+                        if parse_plain_i64(line[d_start..i]) is .Some(v) {
+                            return v
+                        }
+                    }
+                }
+            } else {
+                i = i + 1
+            }
+        }
+    }
+    0
+}
+
+priv fn line_has_status_coins(line: str) -> bool {
+    let n = line.len()
+    // \bCoins?:
+    let pos: u64 = 0
+    while find_ci_from(line, "coin", pos) is .Some(at) {
+        let left_ok = at == 0 || !is_word_byte(line.byte(at - 1))
+        let j = at + 4
+        if j < n && ascii_lower_byte(line.byte(j)) == 115u8 {
+            j = j + 1
+        }
+        if left_ok && j < n && line.byte(j) == 58u8 {
+            return true
+        }
+        pos = at + 4
+    }
+    // You have \d[\d,]* coins?
+    pos = 0
+    while find_ci_from(line, "you have", pos) is .Some(at) {
+        let j = at + 8
+        if j < n && std.text.is_ascii_space(line.byte(j)) {
+            while j < n && std.text.is_ascii_space(line.byte(j)) {
+                j = j + 1
+            }
+            if parse_number_with_commas(line, j) is .Some((_, after_num)) {
+                let k = after_num
+                if k < n && std.text.is_ascii_space(line.byte(k)) {
+                    while k < n && std.text.is_ascii_space(line.byte(k)) {
+                        k = k + 1
+                    }
+                    if k + 4 <= n && std.text.eq_ignore_ascii_case(line[k..k + 4], "coin") {
+                        return true
+                    }
+                }
+            }
+        }
+        pos = at + 8
+    }
+    false
+}
+
+priv fn parse_coins_delta(html: str) -> i64 {
+    let lines = split_html_lines(html)
+    let verbs: [str; 6] = ["stole", "robbed", "took", "got", "gained", "gain"]
+    let li: u64 = 0
+    while li < lines.len() {
+        let line = lines[li]
+        li = li + 1
+        if line_has_status_coins(line) {
+            continue
+        }
+        let n = line.len()
+        // Pattern 1: (stole|robbed[^0-9]*|took|got|gain(?:ed)?)\s+(\d[\d,]*)\s+coins?
+        let vi: u64 = 0
+        while vi < 6 {
+            let verb = verbs[vi]
+            let pos: u64 = 0
+            while find_ci_from(line, verb, pos) is .Some(at) {
+                let j = at + verb.len()
+                if verb == "robbed" {
+                    while j < n && !std.text.is_ascii_digit(line.byte(j)) {
+                        j = j + 1
+                    }
+                } else {
+                    if j < n && std.text.is_ascii_space(line.byte(j)) {
+                        while j < n && std.text.is_ascii_space(line.byte(j)) {
+                            j = j + 1
+                        }
+                    } else {
+                        pos = at + 1
+                        continue
+                    }
+                }
+                if parse_number_with_commas(line, j) is .Some((val, after_num)) {
+                    let k = after_num
+                    if k < n && std.text.is_ascii_space(line.byte(k)) {
+                        while k < n && std.text.is_ascii_space(line.byte(k)) {
+                            k = k + 1
+                        }
+                        if k + 4 <= n && std.text.eq_ignore_ascii_case(line[k..k + 4], "coin") {
+                            return val
+                        }
+                    }
+                }
+                pos = at + 1
+            }
+            vi = vi + 1
+        }
+        // Pattern 2: (\d[\d,]*)\s+coins?\s+(stolen|taken)
+        let i: u64 = 0
+        while i < n {
+            if std.text.is_ascii_digit(line.byte(i)) {
+                if parse_number_with_commas(line, i) is .Some((val, after_num)) {
+                    let k = after_num
+                    if k < n && std.text.is_ascii_space(line.byte(k)) {
+                        while k < n && std.text.is_ascii_space(line.byte(k)) {
+                            k = k + 1
+                        }
+                        if k + 4 <= n && std.text.eq_ignore_ascii_case(line[k..k + 4], "coin") {
+                            k = k + 4
+                            if k < n && ascii_lower_byte(line.byte(k)) == 115u8 {
+                                k = k + 1
+                            }
+                            if k < n && std.text.is_ascii_space(line.byte(k)) {
+                                while k < n && std.text.is_ascii_space(line.byte(k)) {
+                                    k = k + 1
+                                }
+                                if (k + 6 <= n && std.text.eq_ignore_ascii_case(line[k..k + 6], "stolen"))
+                                    || (k + 5 <= n && std.text.eq_ignore_ascii_case(line[k..k + 5], "taken"))
+                                {
+                                    return val
+                                }
+                            }
+                        }
+                    }
+                    i = after_num
+                    continue
+                }
+            }
+            i = i + 1
+        }
+    }
+    0
+}

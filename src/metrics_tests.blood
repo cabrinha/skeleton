@@ -1,0 +1,103 @@
+namespace skeleton
+
+test "metrics registers all skeleton_* Prometheus metrics and renders exposition text" {
+    let m = new_metrics()?
+    defer close_metrics(move m)
+    m.pints_total.add(5u64)
+    m.humans_bitten.inc()
+    m.vampires_bitten.add(2u64)
+    metrics_inc_sighting(m, "NE", "mid")
+    m.coins.set(1234)
+    m.coins_banked.add(2500u64)
+    m.robs_total.inc()
+    m.rich_robs_total.inc()
+    m.coins_stolen_total.add(900u64)
+    m.session_coins_stolen.set(900)
+    m.hunters_encountered.inc()
+    m.hunters_killed.inc()
+    m.moves_total.add(12u64)
+    m.pos_x.set(100)
+    m.pos_y.set(100)
+    m.ap.set(81.0)
+    m.ap_max.set(90)
+    m.ap_eta.set(8100.0)
+    m.hunting.set(1)
+    m.session_pints.set(5)
+    m.session_humans.set(1)
+
+    let out = m.registry.export_prometheus()
+    assert out.contains("skeleton_pints_total 5")
+    assert out.contains("skeleton_humans_bitten_total 1")
+    assert out.contains("skeleton_vampires_bitten_total 2")
+    assert out.contains("skeleton_human_sightings_total{quadrant=\"NE\",ring=\"mid\"} 1")
+    assert out.contains("skeleton_coins 1234")
+    assert out.contains("skeleton_coins_banked_total 2500")
+    assert out.contains("skeleton_robs_total 1")
+    assert out.contains("skeleton_rich_robs_total 1")
+    assert out.contains("skeleton_coins_stolen_total 900")
+    assert out.contains("skeleton_session_coins_stolen 900")
+    assert out.contains("skeleton_hunters_encountered_total 1")
+    assert out.contains("skeleton_hunters_killed_total 1")
+    assert out.contains("skeleton_moves_total 12")
+    assert out.contains("skeleton_position_x 100")
+    assert out.contains("skeleton_position_y 100")
+    assert out.contains("skeleton_ap_current 81")
+    assert out.contains("skeleton_ap_max 90")
+    assert out.contains("skeleton_ap_seconds_until_full 8100")
+    assert out.contains("skeleton_hunt_active 1")
+    assert out.contains("skeleton_session_pints 5")
+    assert out.contains("skeleton_session_humans_bitten 1")
+}
+
+test "MetricsHandler serves Prometheus text on /metrics and 404 elsewhere" {
+    let m = new_metrics()?
+    defer close_metrics(move m)
+    m.pints_total.add(7u64)
+
+    let h = MetricsHandler { registry: m.registry.share() }
+    defer close_metrics_handler(move h)
+
+    let rx_ok = std.bytes.of_str("GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    let req_ok = http.WireRequest {
+        head: http.RequestHead {
+            method: .Get
+            target: std.bytes.Span { off: 4u32, len: 8u32 }
+            path_len: 8u32
+            minor: 1u8
+            headers: std.bytes.Span { off: 23u32, len: 17u32 }
+            header_count: 1u32
+            content_length: 0u64
+            chunked: false
+            keep_alive: false
+        }
+        body: std.bytes.Span { off: 0u32, len: 0u32 }
+    }
+    let tx_ok = std.bytes.Bytes.new()
+    let date = std.bytes.of_str("Date: Tue, 22 Dec 2026 00:00:00 GMT\r\n")
+    h.handle(req_ok, rx_ok.view_of(), date.view_of(), true, mut tx_ok)
+    let resp_ok = std.text.from_utf8_lossy(tx_ok.view_of())
+    assert resp_ok.starts_with("HTTP/1.1 200 OK")
+    assert resp_ok.contains("text/plain; version=0.0.4; charset=utf-8")
+    assert resp_ok.contains("skeleton_pints_total 7")
+
+    let rx_404 = std.bytes.of_str("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    let req_404 = http.WireRequest {
+        head: http.RequestHead {
+            method: .Get
+            target: std.bytes.Span { off: 4u32, len: 7u32 }
+            path_len: 7u32
+            minor: 1u8
+            headers: std.bytes.Span { off: 22u32, len: 17u32 }
+            header_count: 1u32
+            content_length: 0u64
+            chunked: false
+            keep_alive: false
+        }
+        body: std.bytes.Span { off: 0u32, len: 0u32 }
+    }
+    let tx_404 = std.bytes.Bytes.new()
+    h.handle(req_404, rx_404.view_of(), date.view_of(), true, mut tx_404)
+    let resp_404 = std.text.from_utf8_lossy(tx_404.view_of())
+    assert resp_404.starts_with("HTTP/1.1 404")
+}
+

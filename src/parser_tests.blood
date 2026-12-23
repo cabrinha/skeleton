@@ -1,0 +1,165 @@
+namespace skeleton
+
+priv fn move_cell(x: i64, y: i64, inner: str) -> str {
+    "<td><form><input name=\"x\" value=\"$x\"><input name=\"y\" value=\"$y\"></form>$inner</td>"
+}
+
+priv fn city_limit_cell() -> str {
+    "<td class=\"cityblock\">(City Limits)</td>"
+}
+
+priv fn make_page(rows: [str], ap: str, z_href: str) -> str {
+    let b = std.text.Builder.new()
+    b.push_str("<!doctype html><html><body><a href=\"")
+    b.push_str(z_href)
+    b.push_str("\">nav</a><div style=\"border:1px solid black;padding:4px\">Action Points: ")
+    b.push_str(ap)
+    b.push_str("<table>")
+    let i: u64 = 0
+    while i < rows.len() {
+        b.push_str("<tr>")
+        b.push_str(rows[i])
+        b.push_str("</tr>")
+        i = i + 1
+    }
+    b.push_str("</table></div></body></html>")
+    b.finish()
+}
+
+test "parse_page centre of map" {
+    let current_cell = "<td><b>TestVamp</b><span class=\"human\">Human</span><form><input name=\"action\" value=\"drink\"><input name=\"t\" value=\"0|0\"></form></td>"
+    let vamp_cell = move_cell(101, 100, "<a href=\"?action=viewvamp&viewvamp=Dracula\">Dracula</a>")
+    let r0 = std.text.concat(std.text.concat(move_cell(99, 99, ""), move_cell(100, 99, "")), move_cell(101, 99, ""))
+    let r1 = std.text.concat(std.text.concat(move_cell(99, 100, ""), current_cell), vamp_cell)
+    let r2 = std.text.concat(std.text.concat(move_cell(99, 101, ""), move_cell(100, 101, "")), move_cell(101, 101, ""))
+    let html = make_page([r0, r1, r2], "81/90", "?action=foo&z=12345")
+    let state = parse_page(html, "TestVamp")
+
+    assert state.logged_in
+    assert state.ap == 81
+    assert state.max_ap == 90
+    assert state.z_token == .Some("12345")
+    assert state.position == Coord { x: 100, y: 100 }
+
+    let .Some(cell) = state.grid.get_view("100,100") else {
+        assert false
+        return
+    }
+    assert cell.is_current
+    assert cell.humans.len() == 1
+    assert cell.humans[0] == "Human"
+    assert cell.drink_targets.len() == 1
+    assert cell.drink_targets[0].method == .Post
+    assert cell.drink_targets[0].params.get_view("action") == .Some("drink")
+    assert cell.drink_targets[0].params.get_view("t") == .Some("0|0")
+
+    let .Some(vcell) = state.grid.get_view("101,100") else {
+        assert false
+        return
+    }
+    assert vcell.vampires.len() == 1
+    assert vcell.vampires[0] == "Dracula"
+}
+
+test "parse_page north edge City Limits" {
+    let current_cell = "<td><b>TestVamp</b><span class=\"human\">Human</span><form><input name=\"action\" value=\"drink\"><input name=\"t\" value=\"0|0\"></form></td>"
+    let r0 = std.text.concat(std.text.concat(city_limit_cell(), city_limit_cell()), city_limit_cell())
+    let r1 = std.text.concat(std.text.concat(move_cell(99, 1, ""), current_cell), move_cell(101, 1, ""))
+    let r2 = std.text.concat(std.text.concat(move_cell(99, 2, ""), move_cell(100, 2, "")), move_cell(101, 2, ""))
+    let html = make_page([r0, r1, r2], "81/90", "?action=foo&z=12345")
+    let state = parse_page(html, "TestVamp")
+
+    assert state.position == Coord { x: 100, y: 1 }
+    let .Some(cell) = state.grid.get_view("100,1") else {
+        assert false
+        return
+    }
+    assert cell.is_current
+    assert cell.humans.len() == 1
+    assert cell.humans[0] == "Human"
+    assert cell.drink_targets.len() == 1
+}
+
+test "parse_pints reads gained pints and ignores cumulative total" {
+    assert parse_pints("<br>You gain 5 pints of blood!<br>") == 5
+    assert parse_pints("<br>You gain 3 pints!<br>You have drunk 9999 pints in total<br>") == 3
+    assert parse_pints("<br>You have drunk 9999 pints in total<br>") == 0
+    assert parse_pints("<br>Nothing happens.<br>") == 0
+}
+
+test "parse_page parses coins and deposit bank_form" {
+    let html = "<div style=\"border: 1px solid\">Action Points: 50 / 90 You have 2,345 coins.<table><tr><td><form><input name=\"x\" value=\"10\"><input name=\"y\" value=\"9\"></form></td></tr><tr><td><b>Self</b><form action=\"blood.pl\" method=\"post\"><input type=\"hidden\" name=\"action\" value=\"deposit\"><input type=\"text\" name=\"amount\" value=\"\"><input type=\"submit\" value=\"Deposit\"></form></td><td><form><input name=\"x\" value=\"11\"><input name=\"y\" value=\"10\"></form></td></tr></table></div>"
+    let state = parse_page(html, "Self")
+    assert state.coins == .Some(2345)
+    let .Some(bf) = state.bank_form else {
+        assert false
+        return
+    }
+    assert bf.action == "deposit"
+    assert bf.amount_field == "amount"
+    assert bf.params.get_view("action") == .Some("deposit")
+}
+
+test "parse_page detects hunters, paladins, and werewolves as threats" {
+    let c1 = move_cell(10, 9, "<span class=\"paladin\">Paladin</span>")
+    let c2 = move_cell(11, 10, "A Werewolf prowls here <a href=\"blood.pl?action=fight&target=Van+Helsing\">Fight</a>")
+    let html = "<div style=\"border: 1px solid\">Action Points: 50 / 90<table><tr>$c1</tr><tr><td><b>Self</b></td>$c2</tr></table></div>"
+    let state = parse_page(html, "Self")
+    let .Some(cell1) = state.grid.get_view("10,9") else {
+        assert false
+        return
+    }
+    assert vec_contains_str(cell1.threats, "Paladin")
+    let .Some(cell2) = state.grid.get_view("11,10") else {
+        assert false
+        return
+    }
+    assert vec_contains_str(cell2.threats, "Van Helsing")
+    assert vec_contains_str(cell2.threats, "Werewolf")
+}
+
+test "parse_page parses rob links and detects yellow .rich highlight" {
+    let c2 = move_cell(11, 10, "")
+    let html = "<div style=\"border: 1px solid\">Action Points: 50 / 90<table><tr><td><b>Self</b><a href=\"?action=viewvamp&viewvamp=PoorVamp\">PoorVamp</a><a href=\"?action=rob&target=PoorVamp&z=99\">rob</a><a href=\"?action=viewvamp&viewvamp=RichVamp\">RichVamp</a><a class=\"rich\" href=\"?action=rob&target=RichVamp&z=99\">rob</a></td>$c2</tr></table></div>"
+    let state = parse_page(html, "Self")
+    let .Some(cell) = state.grid.get_view("10,10") else {
+        assert false
+        return
+    }
+    assert cell.rob_targets.len() == 2
+    assert cell.rob_targets[0].name == "PoorVamp"
+    assert cell.rob_targets[0].action == .Rob
+    assert cell.rob_targets[0].method == .Get
+    assert !cell.rob_targets[0].is_rich
+    assert cell.rob_targets[1].name == "RichVamp"
+    assert cell.rob_targets[1].is_rich
+}
+
+test "parse_page parses Omnibank form with Deposit/Withdraw select and forces Deposit" {
+    let c1 = move_cell(10, 9, "")
+    let c2 = move_cell(11, 10, "")
+    let html = "<div style=\"border: 1px solid\">Action Points: 50 / 90 Welcome to Omnibank. Your account has 536487 coins in it.<form action=\"blood.pl\" method=\"post\"><input type=\"hidden\" name=\"action\" value=\"bank\"><input type=\"hidden\" name=\"z\" value=\"999\">Make a transaction:<select name=\"transtype\"><option value=\"deposit\">Deposit</option><option value=\"withdraw\">Withdraw</option></select><input type=\"text\" name=\"amount\" value=\"\"> coins.<input type=\"submit\" value=\"Do It\"></form>(You have 2,916 coins)<form action=\"blood.pl\" method=\"post\"><input type=\"hidden\" name=\"action\" value=\"bank\">Deposit <input type=\"text\" name=\"qty\" value=\"\"> x<select name=\"item\"><option value=\"1\">Scroll of Turning (110)</option></select><input type=\"submit\" value=\"Deposit\"></form><table><tr>$c1</tr><tr><td><b>Self</b></td>$c2</tr></table></div>"
+    let state = parse_page(html, "Self")
+    assert state.coins == .Some(2916)
+    let .Some(bf) = state.bank_form else {
+        assert false
+        return
+    }
+    assert bf.action == "bank"
+    assert bf.amount_field == "amount"
+    assert bf.params.get_view("action") == .Some("bank")
+    assert bf.params.get_view("z") == .Some("999")
+    assert bf.params.get_view("transtype") == .Some("deposit")
+}
+
+test "parse_page refuses action=bank form without explicit Deposit option" {
+    let c2 = move_cell(11, 10, "")
+    let html = "<div style=\"border: 1px solid\">Action Points: 50 / 90 You have 3,000 coins.<form action=\"blood.pl\" method=\"post\"><input type=\"hidden\" name=\"action\" value=\"bank\"><input type=\"text\" name=\"amount\" value=\"\"><input type=\"submit\" value=\"Do It\"></form><table><tr><td><b>Self</b></td>$c2</tr></table></div>"
+    let state = parse_page(html, "Self")
+    assert state.bank_form is .None
+}
+
+test "parse_coins_delta parses stolen coins while ignoring status coin balance" {
+    assert parse_coins_delta("Coins: 5,400<br>You stole 1,250 coins from RichVamp!") == 1250
+    assert parse_coins_delta("Coins: 5,400<br>You failed to rob anyone.") == 0
+}

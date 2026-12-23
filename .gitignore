@@ -6,7 +6,11 @@ __pycache__/
 *.pyc
 .venv/
 
-# Node / TypeScript
+# Blood
+.blood/
+/skeleton
+
+# Legacy Node / TypeScript (ignored if present locally)
 node_modules/
 dist/
 *.log

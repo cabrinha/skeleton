@@ -1,0 +1,191 @@
+namespace skeleton
+
+priv const BASE_URL: str = "https://quiz.ravenblack.net/blood.pl"
+priv const AP_SECS_PER_TICK: i64 = 900
+
+@derive(Copy, Eq)
+priv enum BotMode {
+    Hunt
+    Thief
+}
+
+@derive(Copy, Eq)
+priv enum SweepMode {
+    Spiral
+    Diagonal
+}
+
+priv struct ConfigError {
+    pub message: str
+}
+
+priv struct AppConfig {
+    pub cookie_file: str
+    pub metrics_port: u16
+    pub vampire_name: str
+    pub vampire_pass: str
+    pub vampire_cookie_pq: Option<str>
+    pub vampire_cookie_ip: Option<str>
+    pub wait_for_full_ap: bool
+    pub single_run: bool
+    pub sweep_delay_ms: i64
+    pub bot_mode: BotMode
+    pub bank_threshold: i64
+    pub thief_min_bank_score: f64
+    pub fight_hunters: bool
+    pub sweep_mode: SweepMode
+    pub min_ap_to_hunt: i64
+    pub ap_check_interval_secs: i64
+    pub database_url: Option<str>
+}
+
+priv fn default_test_config() -> AppConfig {
+    AppConfig {
+        cookie_file: ".cookies.json"
+        metrics_port: 8080u16
+        vampire_name: "TestVamp"
+        vampire_pass: "secret"
+        vampire_cookie_pq: .None
+        vampire_cookie_ip: .None
+        wait_for_full_ap: true
+        single_run: false
+        sweep_delay_ms: 3000
+        bot_mode: .Hunt
+        bank_threshold: 2000
+        thief_min_bank_score: 0.035
+        fight_hunters: false
+        sweep_mode: .Spiral
+        min_ap_to_hunt: 85
+        ap_check_interval_secs: 14400
+        database_url: .None
+    }
+}
+
+priv fn stdout_line(msg: str) needs { std.sys.Stdio } {
+    let b = std.text.Builder.new()
+    b.push_str(msg)
+    b.push_str("\n")
+    let bytes = std.bytes.of_str(b.finish())
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(bytes.view_of()) catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn snap_str(snap: config.Snapshot, key: str) -> Option<str> {
+    if snap.get_str(key) is .Some(v) {
+        let s = v.to_owned()
+        if s.len() > 0 {
+            return .Some(s)
+        }
+    }
+    .None
+}
+
+priv fn snap_bool(snap: config.Snapshot, key: str, default_val: bool) -> bool {
+    if snap.get_str(key) is .Some(v) {
+        return v == "true"
+    }
+    default_val
+}
+
+priv fn snap_i64(snap: config.Snapshot, key: str, default_val: i64) -> i64 {
+    if snap.get_str(key) is .Some(v) {
+        let trimmed = v.trim()
+        let parsed = std.text.parse_i64(trimmed) catch {
+            std.Malformed { .. } | std.Overflow { .. } => return default_val
+        }
+        return parsed
+    }
+    default_val
+}
+
+priv fn snap_f64(snap: config.Snapshot, key: str, default_val: f64) -> f64 {
+    if snap.get_str(key) is .Some(v) {
+        let trimmed = v.trim()
+        let parsed = std.num.parse_f64(trimmed) catch {
+            std.Malformed { .. } => return default_val
+        }
+        return parsed
+    }
+    default_val
+}
+
+priv fn load_config_from_snapshot(snap: config.Snapshot) -> AppConfig fails { ConfigError } {
+    let .Some(vampire_name) = snap_str(snap, "VAMPIRE_NAME") else {
+        fail ConfigError { message: "VAMPIRE_NAME and VAMPIRE_PASS must be set in .env or environment" }
+    }
+    let .Some(vampire_pass) = snap_str(snap, "VAMPIRE_PASS") else {
+        fail ConfigError { message: "VAMPIRE_NAME and VAMPIRE_PASS must be set in .env or environment" }
+    }
+
+    let cookie_file = snap_str(snap, "COOKIE_FILE") ?? ".cookies.json"
+    let port_i64 = snap_i64(snap, "METRICS_PORT", 8080)
+    let metrics_port = if port_i64 >= 0 && port_i64 <= 65535 {
+        port_i64.to_u64().to_u16()
+    } else {
+        8080u16
+    }
+
+    let bot_mode_raw = snap_str(snap, "BOT_MODE") ?? "hunt"
+    let bot_mode: BotMode = if bot_mode_raw == "thief" { .Thief } else { .Hunt }
+
+    let default_bank_threshold: i64 = if bot_mode == .Thief { 5000 } else { 2000 }
+    let bank_threshold = snap_i64(snap, "BANK_THRESHOLD", default_bank_threshold)
+
+    let sweep_delay_secs = snap_f64(snap, "SWEEP_DELAY", 3.0)
+    let raw_delay_ms = (sweep_delay_secs * 1000.0).to_i64()
+    let sweep_delay_ms = if raw_delay_ms < 3000 { 3000 } else { raw_delay_ms }
+
+    let sweep_mode_raw = snap_str(snap, "SWEEP_MODE") ?? "spiral"
+    let sweep_mode: SweepMode = if sweep_mode_raw == "diagonal" { .Diagonal } else { .Spiral }
+
+    AppConfig {
+        cookie_file
+        metrics_port
+        vampire_name
+        vampire_pass
+        vampire_cookie_pq: snap_str(snap, "VAMPIRE_COOKIE_PQ")
+        vampire_cookie_ip: snap_str(snap, "VAMPIRE_COOKIE_IP")
+        wait_for_full_ap: snap_bool(snap, "WAIT_FOR_FULL_AP", true)
+        single_run: snap_bool(snap, "SINGLE_RUN", false)
+        sweep_delay_ms
+        bot_mode
+        bank_threshold
+        thief_min_bank_score: snap_f64(snap, "THIEF_MIN_BANK_SCORE", 0.035)
+        fight_hunters: snap_bool(snap, "FIGHT_HUNTERS", false)
+        sweep_mode
+        min_ap_to_hunt: snap_i64(snap, "MIN_AP_TO_HUNT", 85)
+        ap_check_interval_secs: snap_i64(snap, "AP_CHECK_INTERVAL_SECS", 14400)
+        database_url: snap_str(snap, "DATABASE_URL")
+    }
+}
+
+priv const CONFIG_ENV_KEYS: [str; 17] = [
+    "COOKIE_FILE",
+    "METRICS_PORT",
+    "VAMPIRE_NAME",
+    "VAMPIRE_PASS",
+    "VAMPIRE_COOKIE_PQ",
+    "VAMPIRE_COOKIE_IP",
+    "WAIT_FOR_FULL_AP",
+    "SINGLE_RUN",
+    "SWEEP_DELAY",
+    "BOT_MODE",
+    "BANK_THRESHOLD",
+    "THIEF_MIN_BANK_SCORE",
+    "FIGHT_HUNTERS",
+    "SWEEP_MODE",
+    "MIN_AP_TO_HUNT",
+    "AP_CHECK_INTERVAL_SECS",
+    "DATABASE_URL",
+]
+
+priv fn load_config() -> AppConfig needs { std.sys.Env, std.sys.Fs } fails { ConfigError } {
+    let loader = config.Loader.new()
+        .with_dotenv_file(".env", true)
+        .with_env_keys(CONFIG_ENV_KEYS)
+    let snap = loader.finish() catch {
+        _ => fail ConfigError { message: "failed to parse .env or environment configuration" }
+    }
+    load_config_from_snapshot(snap)?
+}

@@ -1,0 +1,53 @@
+namespace skeleton
+
+test "load_config_from_snapshot applies hunt defaults" {
+    let snap = config.Snapshot.from_pairs(
+        [("VAMPIRE_NAME", "Nosferatu"), ("VAMPIRE_PASS", "blood123")],
+        "test",
+    )
+    let cfg = load_config_from_snapshot(snap)?
+    assert cfg.vampire_name == "Nosferatu"
+    assert cfg.vampire_pass == "blood123"
+    assert cfg.cookie_file == ".cookies.json"
+    assert cfg.metrics_port == 8080u16
+    assert cfg.wait_for_full_ap
+    assert !cfg.single_run
+    assert cfg.sweep_delay_ms == 3000
+    assert cfg.bot_mode == .Hunt
+    assert cfg.bank_threshold == 2000
+    assert cfg.sweep_mode == .Spiral
+    assert !cfg.fight_hunters
+    assert cfg.min_ap_to_hunt == 85
+    assert cfg.ap_check_interval_secs == 14400
+}
+
+test "load_config_from_snapshot defaults bank_threshold to 5000 in thief mode and clamps sweep_delay" {
+    let snap = config.Snapshot.from_pairs(
+        [
+            ("VAMPIRE_NAME", "Pickpocket"),
+            ("VAMPIRE_PASS", "pw"),
+            ("BOT_MODE", "thief"),
+            ("SWEEP_DELAY", "0.5"),
+            ("SINGLE_RUN", "true"),
+            ("SWEEP_MODE", "diagonal"),
+        ],
+        "test",
+    )
+    let cfg = load_config_from_snapshot(snap)?
+    assert cfg.bot_mode == .Thief
+    assert cfg.bank_threshold == 5000
+    assert cfg.sweep_delay_ms == 3000
+    assert cfg.single_run
+    assert cfg.sweep_mode == .Diagonal
+}
+
+test "load_config_from_snapshot fails when VAMPIRE_NAME or VAMPIRE_PASS is missing" {
+    let snap = config.Snapshot.from_pairs([("VAMPIRE_NAME", "OnlyName")], "test")
+    let failed = try {
+        let _ = load_config_from_snapshot(snap)?
+        false
+    } catch {
+        ConfigError { .. } => true
+    }
+    assert failed
+}

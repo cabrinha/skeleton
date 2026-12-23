@@ -1,31 +1,39 @@
-# --- build stage: compile TypeScript -> dist/ ---
-FROM node:22-slim AS build
+# --- build stage: compile Blood -> native binary ---
+FROM debian:trixie-slim AS build
+
+ARG BLOOD_VERSION=v0.0.19
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates clang curl git \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/dev/tools/install/install.sh \
+    | sh -s -- --version "${BLOOD_VERSION}"
+
+ENV PATH="/root/.blood/bin:${PATH}"
 
 WORKDIR /app
 
-COPY package.json package-lock.json ./
-RUN npm ci
+COPY package.blood package.lock ./
+RUN blood pkg fetch
 
-COPY tsconfig.json ./
 COPY src ./src
-RUN npm run build
+RUN blood build --release -o /app/skeleton
 
-# --- runtime stage: production deps + compiled JS ---
-FROM node:22-slim
+# --- runtime stage: minimal Debian image + native binary ---
+FROM debian:trixie-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 1000 --create-home skeleton \
+    && mkdir -p /data \
+    && chown -R skeleton:skeleton /data
 
 WORKDIR /app
+COPY --from=build /app/skeleton /app/skeleton
 
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
-
-COPY --from=build /app/dist ./dist
-
-# Writable data dir for the cookie file, owned by the unprivileged `node` user
-# that ships with the official image. Run as that user, not root.
-RUN mkdir -p /data && chown -R node:node /data /app
-
-ENV NODE_ENV=production \
-    COOKIE_FILE=/data/.cookies.json \
+ENV COOKIE_FILE=/data/.cookies.json \
     METRICS_PORT=8080 \
     WAIT_FOR_FULL_AP=true \
     SINGLE_RUN=true
@@ -33,6 +41,6 @@ ENV NODE_ENV=production \
 EXPOSE 8080
 VOLUME ["/data"]
 
-USER node
+USER skeleton
 
-ENTRYPOINT ["node", "dist/main.js"]
+ENTRYPOINT ["/app/skeleton"]

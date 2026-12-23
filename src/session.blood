@@ -1,0 +1,434 @@
+namespace skeleton
+
+priv const SAFARI_UA: str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4.1 Safari/605.1.15"
+priv const RAVENBLACK_HOST: str = "quiz.ravenblack.net"
+priv const RAVENBLACK_PATH: str = "/blood.pl"
+
+priv struct BotError {
+    pub message: str
+}
+
+@derive(std.Json)
+priv struct SavedCookie {
+    pub key: str
+    pub value: str
+}
+
+priv struct AntibotChallenge {
+    pub colors: Vec<str>
+    pub pixel_str: str
+    pub field_name: str
+}
+
+priv fn hex_upper(nibble: u8) -> u8 {
+    if nibble < 10u8 { 48u8 + nibble } else { 55u8 + nibble }
+}
+
+priv fn is_url_unreserved(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == 45u8 || b == 95u8 || b == 46u8 || b == 126u8
+}
+
+priv fn url_encode_component(s: str) -> str {
+    let out = std.text.Builder.new()
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if is_url_unreserved(b) {
+            out.push_byte(b)
+        } else if b == 32u8 {
+            out.push_byte(43u8)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(hex_upper(b / 16u8))
+            out.push_byte(hex_upper(b % 16u8))
+        }
+        i = i + 1
+    }
+    out.finish()
+}
+
+priv fn encode_form_params(params: std.Map<str, str>) -> str {
+    let out = std.text.Builder.new()
+    let first = true
+    params.for_each { k, v =>
+        if !first {
+            out.push_str("&")
+        }
+        first = false
+        out.push_str(url_encode_component(k))
+        out.push_str("=")
+        out.push_str(url_encode_component(v))
+    }
+    out.finish()
+}
+
+priv fn now_unix_secs() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1_000_000_000
+}
+
+priv fn save_cookies(
+    jar: std.sync.Shared<std.sync.Mutex<http.CookieJar>>,
+    cookie_file: str,
+) needs { std.sys.Fs, std.sys.Clock } {
+    let now = now_unix_secs()
+    let saved: Vec<SavedCookie> = std.sync.Shared.with_mutex(jar) { mut j =>
+        let list = j.matching_cookies(RAVENBLACK_HOST, RAVENBLACK_PATH, true, now)
+        let out: Vec<SavedCookie> = []
+        let i: u64 = 0
+        while i < list.len() {
+            out.push(SavedCookie {
+                key: list[i].name.clone()
+                value: list[i].value.clone()
+            })
+            i = i + 1
+        }
+        out
+    }
+    let json_text = std.json.encode(saved)
+    let bytes = std.bytes.of_str(json_text)
+    let _ = try {
+        std.sys.Fs.write(cookie_file, bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn load_cookies(
+    jar: std.sync.Shared<std.sync.Mutex<http.CookieJar>>,
+    cookie_file: str,
+) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let exists = try { std.sys.Fs.exists(cookie_file)? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return false
+    }
+    let text = try { std.sys.Fs.read_text(cookie_file)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return false
+    }
+    let parsed: Vec<SavedCookie> = try { std.json.decode<Vec<SavedCookie>>(text)? } catch {
+        std.json.Bad { .. } => return false
+    }
+    if parsed.len() == 0 {
+        return false
+    }
+    let now = now_unix_secs()
+    std.sync.Shared.with_mutex(jar) { mut j =>
+        let i: u64 = 0
+        while i < parsed.len() {
+            let b = std.text.Builder.new()
+            b.push_str(parsed[i].key)
+            b.push_str("=")
+            b.push_str(parsed[i].value)
+            let _ = j.store_set_cookie(RAVENBLACK_HOST, "/", true, b.finish(), now)
+            i = i + 1
+        }
+    }
+    true
+}
+
+priv fn inject_env_cookies(
+    jar: std.sync.Shared<std.sync.Mutex<http.CookieJar>>,
+    pq: Option<str>,
+    ip: Option<str>,
+) -> bool needs { std.sys.Clock } {
+    let .Some(pq_val) = pq else { return false }
+    let .Some(ip_val) = ip else { return false }
+    let now = now_unix_secs()
+    std.sync.Shared.with_mutex(jar) { mut j =>
+        let b1 = std.text.Builder.new()
+        b1.push_str("pq=")
+        b1.push_str(pq_val)
+        let _ = j.store_set_cookie(RAVENBLACK_HOST, "/", true, b1.finish(), now)
+        let b2 = std.text.Builder.new()
+        b2.push_str("ip=")
+        b2.push_str(ip_val)
+        let _ = j.store_set_cookie(RAVENBLACK_HOST, "/", true, b2.finish(), now)
+    }
+    true
+}
+
+priv fn is_transient_client_err(err: http.ClientError) -> bool {
+    if err.is_retryable() {
+        return true
+    }
+    if err.status() is .Some(st) {
+        if st >= 500u16 {
+            return true
+        }
+    }
+    match err {
+        .Request { kind, .. } => match kind {
+            .Dns { .. } => true
+            .Connect { .. } => true
+            .Timeout { .. } => true
+            .Transport { .. } => true
+            .BodyRead { .. } => true
+            _ => false
+        }
+        .Response { status, .. } => status >= 500u16
+    }
+}
+
+priv fn http_timeout_30s() -> http.ClientTimeout {
+    http.ClientTimeout {
+        connect_ms: 10_000u64
+        headers_ms: 30_000u64
+        total_ms: 30_000u64
+        idle_ms: 30_000u64
+    }
+}
+
+priv fn execute_with_backoff(
+    method: http.Method,
+    url: str,
+    body_text: Option<str>,
+    label: str,
+) -> str needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { BotError } {
+    let max_attempts: u64 = 4
+    let attempt: u64 = 1
+    while attempt <= max_attempts {
+        let req = http.ClientRequest.new(method, url)
+            .with_timeout(http_timeout_30s())
+        let req_ready = match body_text {
+            .Some(btxt) => {
+                let r1 = req.with_text_body(btxt)
+                r1.with_header("Content-Type", "application/x-www-form-urlencoded") catch {
+                    _ => fail BotError { message: "invalid Content-Type header" }
+                }
+            }
+            .None => move req
+        }
+
+        let res: Result<http.ClientResponse, http.ClientError> = try {
+            .Ok(http.Client.execute(req_ready)?)
+        } catch {
+            e => .Err(e)
+        }
+
+        match res {
+            .Ok(resp) => {
+                if resp.status >= 500u16 {
+                    if attempt == max_attempts {
+                        let st = resp.status
+                        fail BotError { message: "$label failed with HTTP $st" }
+                    }
+                    let backoff_ms: i64 = if attempt == 1 { 1000 } else if attempt == 2 { 2000 } else { 4000 }
+                    let st = resp.status
+                    std.sys.Stdio.eprintln("[net] $label failed (attempt $attempt/$max_attempts): HTTP $st — retrying in ${backoff_ms}ms")
+                    std.time.sleep(std.time.millis(backoff_ms))
+                    attempt = attempt + 1
+                    continue
+                }
+                let html = resp.text() catch {
+                    http.ClientError.Request { .. } | http.ClientError.Response { .. } => std.text.from_utf8_lossy(resp.bytes())
+                }
+                return html
+            }
+            .Err(err) => {
+                if attempt == max_attempts || !is_transient_client_err(err) {
+                    let desc = err.describe()
+                    fail BotError { message: "$label failed: $desc" }
+                }
+                let backoff_ms: i64 = if attempt == 1 { 1000 } else if attempt == 2 { 2000 } else { 4000 }
+                let desc = err.describe()
+                std.sys.Stdio.eprintln("[net] $label failed (attempt $attempt/$max_attempts): $desc — retrying in ${backoff_ms}ms")
+                std.time.sleep(std.time.millis(backoff_ms))
+                attempt = attempt + 1
+            }
+        }
+    }
+    fail BotError { message: "$label failed after retries" }
+}
+
+priv fn session_get(params: std.Map<str, str>) -> str needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { BotError } {
+    let qs = encode_form_params(params)
+    let url = if qs.len() > 0 {
+        let b = std.text.Builder.new()
+        b.push_str(BASE_URL)
+        b.push_str("?")
+        b.push_str(qs)
+        b.finish()
+    } else {
+        BASE_URL
+    }
+    let label = if qs.len() > 0 {
+        let b = std.text.Builder.new()
+        b.push_str("GET ")
+        b.push_str(qs)
+        b.finish()
+    } else {
+        "GET (page)"
+    }
+    execute_with_backoff(.Get, url, .None, label)?
+}
+
+priv fn session_post(fields: std.Map<str, str>) -> str needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { BotError } {
+    let body = encode_form_params(fields)
+    let act = if fields.get_view("action") is .Some(a) { a.to_owned() } else { "(form)" }
+    let label = std.text.Builder.new()
+    label.push_str("POST ")
+    label.push_str(act)
+    execute_with_backoff(.Post, BASE_URL, .Some(body), label.finish())?
+}
+
+priv fn parse_antibot_challenge(html: str) -> Option<AntibotChallenge> {
+    let start = html.find("anti_robot(Array(") catch { std.NotFound { .. } => return .None }
+    let arr_start = start + 17
+    let arr_end = html.find_from(")", arr_start) catch { std.NotFound { .. } => return .None }
+    let arr_body = slice_owned(html, arr_start, arr_end)
+
+    let colors: Vec<str> = []
+    let i: u64 = 0
+    while i < arr_body.len() {
+        if arr_body.byte(i) == 34u8 && i + 7 < arr_body.len() && arr_body.byte(i + 7) == 34u8 {
+            let hex = slice_owned(arr_body, i + 1, i + 7)
+            let ok = true
+            let k: u64 = 0
+            while k < 6 {
+                if !std.text.is_ascii_hexdigit(hex.byte(k)) {
+                    ok = false
+                    break
+                }
+                k = k + 1
+            }
+            if ok {
+                colors.push(hex)
+                i = i + 8
+                continue
+            }
+        }
+        i = i + 1
+    }
+
+    let q1 = html.find_from("'", arr_end + 1) catch { std.NotFound { .. } => return .None }
+    let q2 = html.find_from("'", q1 + 1) catch { std.NotFound { .. } => return .None }
+    let pixel_str = slice_owned(html, q1 + 1, q2)
+
+    let q3 = html.find_from("'", q2 + 1) catch { std.NotFound { .. } => return .None }
+    let q4 = html.find_from("'", q3 + 1) catch { std.NotFound { .. } => return .None }
+    let field_name = slice_owned(html, q3 + 1, q4)
+
+    .Some(AntibotChallenge {
+        colors: move colors
+        pixel_str
+        field_name
+    })
+}
+
+priv fn parse_hex_byte(s: str, off: u64) -> u8 {
+    if off + 2 > s.len() {
+        return 0u8
+    }
+    let hi = hex_val(s.byte(off)) ?? 0u8
+    let lo = hex_val(s.byte(off + 1)) ?? 0u8
+    hi * 16u8 + lo
+}
+
+priv fn render_antibot_png(colors: [str], pixel_str: str) -> Vec<u8> fails { image.Error } {
+    let cols: u64 = 96
+    let cell_w: u64 = 2
+    let cell_h: u64 = 4
+    let rows = pixel_str.len() / cols
+    let width = cols * cell_w
+    let height = rows * cell_h
+    let total_bytes = width * height * 4
+    let pixels: Vec<u8> = []
+    let z: u64 = 0
+    while z < total_bytes {
+        pixels.push(0u8)
+        z = z + 1
+    }
+
+    let i: u64 = 0
+    let limit = rows * cols
+    while i < limit {
+        let ch = pixel_str.byte(i)
+        let r: u8 = 0u8
+        let g: u8 = 0u8
+        let b: u8 = 0u8
+        if ch >= 97u8 {
+            let color_idx = (ch - 97u8).to_u64()
+            if color_idx < colors.len() {
+                let hex = colors[color_idx]
+                r = parse_hex_byte(hex, 0)
+                g = parse_hex_byte(hex, 2)
+                b = parse_hex_byte(hex, 4)
+            }
+        }
+        let col = i % cols
+        let row = i / cols
+        let dy: u64 = 0
+        while dy < cell_h {
+            let dx: u64 = 0
+            while dx < cell_w {
+                let idx = ((row * cell_h + dy) * width + (col * cell_w + dx)) * 4
+                pixels[idx] = r
+                pixels[idx + 1] = g
+                pixels[idx + 2] = b
+                pixels[idx + 3] = 255u8
+                dx = dx + 1
+            }
+            dy = dy + 1
+        }
+        i = i + 1
+    }
+
+    let img = image.Image {
+        w: width.to_u32()
+        h: height.to_u32()
+        pixels: move pixels
+    }
+    image.png_encode(img)?
+}
+
+priv fn solve_antibot(html: str) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { BotError } {
+    let .Some(ch) = parse_antibot_challenge(html) else {
+        return
+    }
+    if !std.sys.Stdio.is_tty(0i32) {
+        fail BotError {
+            message: "anti-bot challenge encountered but no interactive TTY is available to solve it (headless run). Re-run interactively to clear the gate, or inject a pre-authenticated session cookie (VAMPIRE_COOKIE_PQ/IP)."
+        }
+    }
+
+    let png_bytes = render_antibot_png(ch.colors.view_of(), ch.pixel_str) catch {
+        _ => fail BotError { message: "failed to encode anti-bot PNG image" }
+    }
+    let ts_ms = std.sys.Clock.wall().ns / 1_000_000
+    let path_b = std.text.Builder.new()
+    path_b.push_str("/tmp/antibot-")
+    path_b.push_i64(ts_ms)
+    path_b.push_str(".png")
+    let img_path = path_b.finish()
+
+    std.sys.Fs.write(img_path, png_bytes) catch {
+        _ => fail BotError { message: "failed to write anti-bot image to /tmp" }
+    }
+    stdout_line("[anti-bot] Image: $img_path")
+
+    // Best-effort open image viewer
+    let cmd = std.sys.command("xdg-open")
+    std.sys.arg(mut cmd, img_path)
+    let _ = try {
+        let _ = std.sys.Process.run_status(cmd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+
+    let prompt_bytes = std.bytes.of_str("[anti-bot] Enter the number shown in the image: ")
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(prompt_bytes.view_of()) catch {
+        std.sys.IoError { .. } => false
+    }
+    let reader = std.io.StdinLineReader.new(std.io.Options.default())
+    let raw_ans = try { reader.next_line()? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } | std.io.TooLong { .. } => .None
+    }
+    let answer = if raw_ans is .Some(line) { line.trim() } else { "" }
+
+    let fields: std.Map<str, str> = std.Map.new()
+    fields.insert("action", "robot")
+    fields.insert(ch.field_name, answer)
+    let _ = session_post(fields)?
+}

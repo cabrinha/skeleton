@@ -1,0 +1,211 @@
+namespace skeleton
+
+priv fn run_signal_watcher(
+    stop: std.sync.Atomic<bool>,
+) needs { std.sys.Signals, std.sys.Stdio } {
+    let signals = std.sys.Signals.open([.Term, .Int]) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("[-] Failed to register signal watcher")
+            return
+        }
+    }
+    defer {
+        let _ = try {
+            signals.close()?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+    while !stop.load(.Acquire) {
+        let got = try { std.sys.Signals.wait(signals, .Some(100_000_000u64))? } catch {
+            std.sys.IoError { .. } => .None
+        }
+        if got is .Some(sig) {
+            let name = match sig {
+                .Term => "SIGTERM"
+                .Int => "SIGINT"
+                _ => "SIGNAL"
+            }
+            stdout_line("[$name] shutting down")
+            stop.store(true, .Release)
+            return
+        }
+    }
+}
+
+priv fn run_metrics_server(
+    listeners: [std.os.BorrowedFd],
+    reg: metrics.Registry,
+    stop: std.sync.Atomic<bool>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let _ = try {
+        http.serve_sharded_until(
+            listeners,
+            stop,
+            100u64,
+            { _shard => MetricsHandler { registry: reg.share() } },
+            { move handler => close_metrics_handler(move handler) },
+        )?
+        true
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("[metrics] HTTP server stopped with I/O error")
+            false
+        }
+    }
+}
+
+priv fn clone_config(c: AppConfig) -> AppConfig {
+    AppConfig {
+        cookie_file: c.cookie_file.clone()
+        metrics_port: c.metrics_port
+        vampire_name: c.vampire_name.clone()
+        vampire_pass: c.vampire_pass.clone()
+        vampire_cookie_pq: c.vampire_cookie_pq.clone()
+        vampire_cookie_ip: c.vampire_cookie_ip.clone()
+        wait_for_full_ap: c.wait_for_full_ap
+        single_run: c.single_run
+        sweep_delay_ms: c.sweep_delay_ms
+        bot_mode: c.bot_mode
+        bank_threshold: c.bank_threshold
+        thief_min_bank_score: c.thief_min_bank_score
+        fight_hunters: c.fight_hunters
+        sweep_mode: c.sweep_mode
+        min_ap_to_hunt: c.min_ap_to_hunt
+        ap_check_interval_secs: c.ap_check_interval_secs
+        database_url: c.database_url.clone()
+    }
+}
+
+priv fn run_bot_session(
+    cfg: AppConfig,
+    m: Metrics,
+    stop: std.sync.Atomic<bool>,
+) -> u8 needs { BotApi, HuntLog, std.sys.Clock, std.sys.Stdio } {
+    let logged = try { BotApi.login()? } catch {
+        BotError { message } => {
+            std.sys.Stdio.eprintln("[-] Login error: $message")
+            return 1u8
+        }
+    }
+    if !logged {
+        return 1u8
+    }
+
+    let empty: std.Map<str, str> = std.Map.new()
+    let init_state = try { BotApi.fetch_page(empty)? } catch {
+        BotError { message } => {
+            std.sys.Stdio.eprintln("[-] Failed to fetch initial page: $message")
+            return 1u8
+        }
+    }
+    let px = init_state.position.x
+    let py = init_state.position.y
+    let ap = init_state.ap
+    let max_ap = init_state.max_ap
+    stdout_line("Position : ($px, $py)")
+    stdout_line("AP       : $ap/$max_ap")
+
+    let wait_for_full = cfg.wait_for_full_ap
+    let hunter = new_hunter(clone_config(cfg))
+    try {
+        hunter_run(mut hunter, wait_for_full, m, stop)?
+        0u8
+    } catch {
+        BotError { message } => {
+            std.sys.Stdio.eprintln("[-] Fatal error: $message")
+            1u8
+        }
+    }
+}
+
+priv fn release_db_state(move st: HuntDbState) needs { std.sys.Net, std.sys.Poll } {
+    let HuntDbState { conn } = move st
+    db_close(move conn)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let cfg = load_config() catch {
+            ConfigError { message } => {
+                std.sys.Stdio.eprintln("[-] Configuration error: $message")
+                return 1u8
+            }
+        }
+
+        let m = new_metrics() catch {
+            err => {
+                let _ = err
+                std.sys.Stdio.eprintln("[-] Failed to initialize Prometheus metrics")
+                return 1u8
+            }
+        }
+        defer close_metrics(move m)
+
+        let db_conn = db_open(cfg.database_url) catch {
+            err => {
+                let _ = err
+                std.sys.Stdio.eprintln("[-] Failed to initialize PostgreSQL connection")
+                return 1u8
+            }
+        }
+        let db_shared = std.sync.Shared.new_mutex(HuntDbState { conn: move db_conn })
+        defer std.sync.Shared.release_mutex_with(move db_shared, { move st => release_db_state(move st) })
+
+        let jar_raw = http.CookieJar.new() catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("[-] Failed to initialize cookie jar")
+                return 1u8
+            }
+        }
+        let jar = std.sync.Shared.new_mutex(move jar_raw)
+        defer std.sync.Shared.release_mutex(move jar)
+
+        let shards = http.listen_shards(http.ANY_ADDR, cfg.metrics_port, 1u64) catch {
+            std.sys.IoError { .. } => {
+                let port = cfg.metrics_port
+                std.sys.Stdio.eprintln("[-] Failed to bind metrics server on :$port")
+                return 1u8
+            }
+        }
+        defer shards.close()
+        let bound_port = shards.port()
+        stdout_line("[metrics] Listening on :$bound_port")
+        let listener_fds = shards.borrowed()
+
+        let stop = std.sync.Atomic.new(false)
+        let reg_for_server = m.registry.share()
+        defer reg_for_server.close()
+
+        let exit_code: u8 = scope {
+            let sig_task = fork {
+                run_signal_watcher(stop)
+            }
+            let srv_task = fork {
+                run_metrics_server(listener_fds.view_of(), reg_for_server, stop)
+            }
+
+            let redir_cfg = http.RedirectConfig { max_redirects: 5u32 }
+            let code = provide {
+                http.DnsLookup,
+                http.Client.Live,
+                http.Client.Cookies(jar),
+                http.Client.Redirects(redir_cfg),
+                http.Client.DefaultHeader("User-Agent", SAFARI_UA.clone()),
+                LiveBot(cfg, jar),
+                PgHuntLog(db_shared),
+            } {
+                run_bot_session(cfg, m, stop)
+            }
+
+            // Signal background tasks (metrics server + signal watcher) to exit cleanly.
+            stop.store(true, .Release)
+            sig_task.join_ok()
+            srv_task.join_ok()
+            code
+        }
+
+        exit_code
+    }
+}

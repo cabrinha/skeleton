@@ -1,0 +1,50 @@
+namespace skeleton
+
+test "location_name names an intersection when both coordinates are odd" {
+    assert location_name(199, 3) == "Zestless & 2nd (199,3)"
+    assert location_name(1, 1) == "Aardvark & 1st (1,1)"
+}
+
+test "location_name names a block between two streets for even x" {
+    assert location_name(2, 1) == "Aardvark\u{2013}Alder @ 1st (2,1)"
+}
+
+test "location_name names a block between two numbered streets for even y" {
+    assert location_name(1, 2) == "Aardvark @ 1st\u{2013}2nd (1,2)"
+}
+
+test "location_name labels coordinates beyond the map as City Limits" {
+    assert location_name(0, 1).contains("West Limits")
+    assert location_name(201, 1).contains("East Limits")
+    assert location_name(1, 0).contains("North Limits")
+    assert location_name(1, 201).contains("South Limits")
+}
+
+test "location_name uses correct ordinal suffixes for 11th through 13th" {
+    assert location_name(1, 21) == "Aardvark & 11th (1,21)"
+    assert location_name(1, 25) == "Aardvark & 13th (1,25)"
+}
+
+test "nearest_bank finds the closest bank by Chebyshev distance" {
+    let bank = nearest_bank(174, 27)
+    assert bank.x >= 1
+    assert bank.y >= 1
+    let dist = chebyshev_distance(Coord { x: 174, y: 27 }, bank)
+    assert dist <= 25
+}
+
+test "bank_distance_score is zero at a bank and nearest_high_score_coord finds high-score zones" {
+    assert bank_distance_score(3, 165) == 0.0
+    let zone = nearest_high_score_coord(3, 165, 0.035)
+    assert bank_distance_score(zone.x, zone.y) >= 0.035
+}
+
+test "is_unsafe_sleep_coord flags banks, transit stations, and pubs" {
+    let bank = BANK_COORDS[0]
+    let transit = TRANSIT_COORDS[0]
+    let pub_coord = PUB_COORDS[0]
+    assert is_unsafe_sleep_coord(bank.x, bank.y)
+    assert is_unsafe_sleep_coord(transit.x, transit.y)
+    assert is_unsafe_sleep_coord(pub_coord.x, pub_coord.y)
+    assert !is_unsafe_sleep_coord(bank.x + 1, bank.y)
+}
