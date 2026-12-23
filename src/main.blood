@@ -126,7 +126,45 @@ priv fn release_db_state(move st: HuntDbState) needs { std.sys.Net, std.sys.Poll
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host } {
+        // Block SIGTERM/SIGINT on the main thread BEFORE spawning PoolTasks workers
+        // so all worker threads inherit the blocked signal mask and Linux signalfd
+        // delivers shutdown signals cleanly instead of killing the process.
+        let main_signals = std.sys.Signals.open([.Term, .Int]) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("[-] Failed to mask process signals")
+                return 1u8
+            }
+        }
+        defer {
+            let _ = try {
+                main_signals.close()?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+        }
+
+        provide { std.tasks.PoolTasks } {
+            run_main()
+        }
+    }
+}
+
+priv fn run_main() -> u8 needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Process,
+    std.sys.Net,
+    std.sys.Dns,
+    std.sys.Poll,
+    std.sys.Signals,
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Random,
+    std.sys.TlsRoots,
+    std.tasks.Tasks,
+} {
         let cfg = load_config() catch {
             ConfigError { message } => {
                 std.sys.Stdio.eprintln("[-] Configuration error: $message")
@@ -207,5 +245,4 @@ pub fn main() -> u8 {
         }
 
         exit_code
-    }
 }

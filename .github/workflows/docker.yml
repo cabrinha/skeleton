@@ -7,36 +7,41 @@ on:
       - 'v*'
     branches:
       - main
+      - blood
   pull_request:
 
 jobs:
   check:
-    name: Typecheck, lint & test
+    name: Check, lint & test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
+      - name: Install Clang
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install Blood
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/dev/tools/install/install.sh \
+            | sh -s -- --version v0.0.19
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Typecheck
-        run: npm run typecheck
+      - name: Fetch Blood packages
+        run: blood pkg fetch
 
-      - name: Lint
-        run: npm run lint
+      - name: Check
+        run: blood check
 
-      - name: Format check
-        run: npm run format:check
+      - name: Lint (src/)
+        run: |
+          if blood lint 2>&1 | grep '^src/'; then
+            echo "Lint findings in src/"
+            exit 1
+          fi
 
       - name: Test
-        run: npm test
+        run: blood test
 
   build-and-push:
     name: Docker build & push
