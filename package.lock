@@ -111,9 +111,9 @@ Lock {
       name: "vitals"
       url: "https://github.com/cabrinha/vitals.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.2.0"
-      commit: "548b29e4e906a73874f87378d564aee772135691"
-      hash: "blake3:ec183aacb7ef6219aff45482973951e1023af3a1bd35a77660f8fb0cb87124ed"
+      ref: "refs/tags/v0.2.1"
+      commit: "cf13b95e6d8c12decbb8d02085c6daec2137eeed"
+      hash: "blake3:ad547e90de23e72b1a3f5120cea0e25228b370c779e9b58ac99e1938c2ceba0b"
       deps: ["http", "otel", "proto"]
       caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
     }
