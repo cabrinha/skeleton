@@ -1,0 +1,122 @@
+namespace skeleton
+
+priv const SKELETON_VERSION: str = "0.1.0"
+
+/// Returns true when any standard OTLP exporter endpoint env var is set and non-empty.
+priv fn otlp_enabled() -> bool needs { std.sys.Env } {
+    if std.sys.Env.var("OTEL_EXPORTER_OTLP_ENDPOINT") is .Some(v) && v.trim().len() > 0 {
+        return true
+    }
+    if std.sys.Env.var("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT") is .Some(v) && v.trim().len() > 0 {
+        return true
+    }
+    if std.sys.Env.var("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT") is .Some(v) && v.trim().len() > 0 {
+        return true
+    }
+    if std.sys.Env.var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") is .Some(v) && v.trim().len() > 0 {
+        return true
+    }
+    false
+}
+
+/// Initializes a `vitals.Telemetry` client from standard `OTEL_*` environment variables
+/// when an OTLP endpoint is configured. Returns `.None` when OTLP is disabled so local
+/// runs and k3s deployments without a collector stay completely quiet.
+priv fn init_telemetry() -> Option<vitals.Telemetry> needs { std.sys.Env, std.sys.Stdio } {
+    if !otlp_enabled() {
+        return .None
+    }
+    let scope = otel.Scope.new("skeleton", SKELETON_VERSION)
+    let tel = vitals.Telemetry.from_env(move scope) catch {
+        err => {
+            let _ = err
+            std.sys.Stdio.eprintln("[vitals] Invalid OTEL_* config; continuing without OTLP export")
+            return .None
+        }
+    }
+    stdout_line("[vitals] OTLP export enabled (metrics, logs, traces)")
+    .Some(move tel)
+}
+
+/// Emits a structured OTLP log record when `tel` is enabled.
+/// Returns `true` when disabled or exported, `false` if the export failed.
+priv fn telemetry_log_info(
+    mut tel_opt: Option<vitals.Telemetry>,
+    message: str,
+) -> bool needs { http.Client, std.sys.Clock } {
+    let taken = std.mem.replace<Option<vitals.Telemetry>>(mut tel_opt, .None)
+    match move taken {
+        .Some(tel) => {
+            let now_ns = std.sys.Clock.now()
+            let rec = vitals.LogRecord.info(now_ns, message)
+            let ok = try {
+                let _ = tel.export_logs([move rec])?
+                true
+            } catch {
+                err => {
+                    let _ = err
+                    false
+                }
+            }
+            tel_opt = .Some(move tel)
+            ok
+        }
+        .None => true
+    }
+}
+
+/// Exports a snapshot of core `skeleton` runtime metrics (position, AP, max AP) to OTLP
+/// `/v1/metrics` when `tel` is enabled.
+/// Returns `true` when disabled or exported, `false` if the export failed.
+priv fn telemetry_export_snapshot(
+    mut tel_opt: Option<vitals.Telemetry>,
+    x: i64,
+    y: i64,
+    ap: i64,
+    max_ap: i64,
+) -> bool needs { http.Client, std.sys.Clock } {
+    let taken = std.mem.replace<Option<vitals.Telemetry>>(mut tel_opt, .None)
+    match move taken {
+        .Some(tel) => {
+            let now_ns = std.sys.Clock.now()
+            let batch: Vec<vitals.Metric> = [
+                vitals.Metric.gauge(
+                    "skeleton.ap.current",
+                    [vitals.NumberDataPoint.int(now_ns, ap)],
+                    "Current action points",
+                    "{ap}",
+                ),
+                vitals.Metric.gauge(
+                    "skeleton.ap.max",
+                    [vitals.NumberDataPoint.int(now_ns, max_ap)],
+                    "Maximum action points",
+                    "{ap}",
+                ),
+                vitals.Metric.gauge(
+                    "skeleton.position.x",
+                    [vitals.NumberDataPoint.int(now_ns, x)],
+                    "Current X coordinate",
+                    "1",
+                ),
+                vitals.Metric.gauge(
+                    "skeleton.position.y",
+                    [vitals.NumberDataPoint.int(now_ns, y)],
+                    "Current Y coordinate",
+                    "1",
+                ),
+            ]
+            let ok = try {
+                let _ = tel.export_metrics(batch.view_of())?
+                true
+            } catch {
+                err => {
+                    let _ = err
+                    false
+                }
+            }
+            tel_opt = .Some(move tel)
+            ok
+        }
+        .None => true
+    }
+}

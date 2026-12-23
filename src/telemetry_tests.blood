@@ -1,0 +1,45 @@
+namespace skeleton
+
+priv fn tel_test_env_map(pairs: [(str, str)]) -> std.sys.EnvMap {
+    (try std.sys.EnvMap.from_in(.Exact, pairs)).ok() ?? std.sys.EnvMap.empty_in(.Exact)
+}
+
+priv layer TelTestEnv(move map: std.sys.EnvMap): std.sys.Env {
+    fn var(name: str) -> Option<str> { map.get(name) }
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> { map.get_bytes(name) }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { map.entries_bytes() }
+    fn arg(_i: u64) -> Option<str> { Option.None }
+    fn arg_bytes(_i: u64) -> Option<std.bytes.Bytes> { Option.None }
+    fn hostname() -> str fails { std.sys.IoError } { "" }
+}
+
+test "otlp_enabled is false when no OTEL endpoint env var is set" {
+    provide { TelTestEnv(tel_test_env_map([])) } {
+        assert !otlp_enabled()
+    }
+    provide { TelTestEnv(tel_test_env_map([("OTEL_EXPORTER_OTLP_ENDPOINT", "  \t ")])) } {
+        assert !otlp_enabled()
+    }
+    provide { TelTestEnv(tel_test_env_map([("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel:4318")])) } {
+        assert otlp_enabled()
+    }
+}
+
+test "telemetry_log_info and telemetry_export_snapshot send OTLP logs and metrics over http stub" {
+    let stub = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.ok(.Post, .Exact { path: "/v1/logs" }, 200u16, http.ClientHeaders.new(), []))
+        .with_route(http.StubRoute.ok(.Post, .Exact { path: "/v1/metrics" }, 200u16, http.ClientHeaders.new(), []))
+
+    provide {
+        std.sys.Clock.Fixed,
+        http.Client.Stub(move stub),
+    } {
+        let tel: Option<vitals.Telemetry> = .Some(vitals.Telemetry.new(
+            otel.Resource.with_service_name("skeleton"),
+            otel.Scope.new("skeleton", "0.1.0"),
+        ))
+        assert telemetry_log_info(mut tel, "session started")
+        assert telemetry_export_snapshot(mut tel, 10, -5, 42, 90)
+        assert http.ClientStubCtrl.request_count() == 2u64
+    }
+}

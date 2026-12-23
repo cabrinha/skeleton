@@ -81,8 +81,9 @@ priv fn clone_config(c: AppConfig) -> AppConfig {
 priv fn run_bot_session(
     cfg: AppConfig,
     m: Metrics,
+    mut tel: Option<vitals.Telemetry>,
     stop: std.sync.Atomic<bool>,
-) -> u8 needs { BotApi, HuntLog, std.sys.Clock, std.sys.Stdio } {
+) -> u8 needs { BotApi, HuntLog, http.Client, std.sys.Clock, std.sys.Stdio } {
     let logged = try { BotApi.login()? } catch {
         BotError { message } => {
             std.sys.Stdio.eprintln("[-] Login error: $message")
@@ -106,15 +107,23 @@ priv fn run_bot_session(
     let max_ap = init_state.max_ap
     stdout_line("Position : ($px, $py)")
     stdout_line("AP       : $ap/$max_ap")
+    if !telemetry_log_info(mut tel, "skeleton session started at ($px, $py) AP $ap/$max_ap") {
+        std.sys.Stdio.eprintln("[vitals] Failed to export startup OTLP log")
+    }
+    if !telemetry_export_snapshot(mut tel, px, py, ap, max_ap) {
+        std.sys.Stdio.eprintln("[vitals] Failed to export OTLP metrics snapshot")
+    }
 
     let wait_for_full = cfg.wait_for_full_ap
     let hunter = new_hunter(clone_config(cfg))
     try {
         hunter_run(mut hunter, wait_for_full, m, stop)?
+        let _ = telemetry_log_info(mut tel, "skeleton session completed")
         0u8
     } catch {
         BotError { message } => {
             std.sys.Stdio.eprintln("[-] Fatal error: $message")
+            let _ = telemetry_log_info(mut tel, "skeleton session failed: $message")
             1u8
         }
     }
@@ -212,6 +221,8 @@ priv fn run_main() -> u8 needs {
         stdout_line("[metrics] Listening on :$bound_port")
         let listener_fds = shards.borrowed()
 
+        let tel = init_telemetry()
+
         let stop = std.sync.Atomic.new(false)
         let reg_for_server = m.registry.share()
         defer reg_for_server.close()
@@ -234,7 +245,7 @@ priv fn run_main() -> u8 needs {
                 LiveBot(cfg, jar),
                 PgHuntLog(db_shared),
             } {
-                run_bot_session(cfg, m, stop)
+                run_bot_session(cfg, m, mut tel, stop)
             }
 
             // Signal background tasks (metrics server + signal watcher) to exit cleanly.
