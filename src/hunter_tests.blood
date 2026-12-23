@@ -1,5 +1,31 @@
 namespace skeleton
 
+priv layer NoopHuntLog: HuntLog {
+    fn log_event(_event: str, _target: Option<str>, _pints: Option<i64>, _pos: Option<Coord>, _ap: Option<i64>) {}
+}
+
+priv fn default_test_config() -> AppConfig {
+    AppConfig {
+        cookie_file: ".cookies.json"
+        metrics_port: 8080u16
+        vampire_name: "TestVamp"
+        vampire_pass: "secret"
+        vampire_cookie_pq: .None
+        vampire_cookie_ip: .None
+        wait_for_full_ap: true
+        single_run: false
+        sweep_delay_ms: 3000
+        bot_mode: .Hunt
+        bank_threshold: 2000
+        thief_min_bank_score: 0.035
+        fight_hunters: false
+        sweep_mode: .Spiral
+        min_ap_to_hunt: 85
+        ap_check_interval_secs: 14400
+        database_url: .None
+    }
+}
+
 priv fn mk_cell(
     x: i64,
     y: i64,

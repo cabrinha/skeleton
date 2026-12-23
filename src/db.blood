@@ -4,10 +4,6 @@ priv service HuntLog {
     fn log_event(event: str, target: Option<str>, pints: Option<i64>, pos: Option<Coord>, ap: Option<i64>)
 }
 
-priv layer NoopHuntLog: HuntLog {
-    fn log_event(_event: str, _target: Option<str>, _pints: Option<i64>, _pos: Option<Coord>, _ap: Option<i64>) {}
-}
-
 priv linear struct HuntDbState {
     pub conn: Option<pg.Conn>
 }

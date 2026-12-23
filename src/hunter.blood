@@ -604,6 +604,21 @@ priv fn find_best_adjacent_target(h: Hunter, state: PageState, x: i64, y: i64) -
     if found { .Some((best_coord, best_h, best_v)) } else { .None }
 }
 
+priv fn finish_move(
+    mut h: Hunter,
+    move next: PageState,
+    prev_x: i64,
+    prev_y: i64,
+    m: Metrics,
+) needs { BotApi, HuntLog, std.sys.Clock, std.sys.Stdio } fails { BotError } {
+    h.prev_pos = .Some(Coord { x: prev_x, y: prev_y })
+    m.pos_x.set(next.position.x)
+    m.pos_y.set(next.position.y)
+    update_ap_metrics(m, next.ap, next.max_ap)
+    log_grid(h, next)
+    act_on_current_cell(mut h, move next, m)?
+}
+
 priv fn hunter_tick(
     mut h: Hunter,
     move state: PageState,
@@ -743,12 +758,7 @@ priv fn hunter_tick(
         let next = BotApi.move_to(tcoord.x, tcoord.y)?
         m.moves_total.inc()
         if next.position.x != x || next.position.y != y {
-            h.prev_pos = .Some(Coord { x, y })
-            m.pos_x.set(next.position.x)
-            m.pos_y.set(next.position.y)
-            update_ap_metrics(m, next.ap, next.max_ap)
-            log_grid(h, next)
-            act_on_current_cell(mut h, move next, m)?
+            finish_move(mut h, move next, x, y, m)?
         }
         return
     }
@@ -795,12 +805,7 @@ priv fn hunter_tick(
         h.dir_x = -h.dir_x
         h.momentum_left = 0
     } else {
-        h.prev_pos = .Some(Coord { x, y })
-        m.pos_x.set(next.position.x)
-        m.pos_y.set(next.position.y)
-        update_ap_metrics(m, next.ap, next.max_ap)
-        log_grid(h, next)
-        act_on_current_cell(mut h, move next, m)?
+        finish_move(mut h, move next, x, y, m)?
     }
 }
 

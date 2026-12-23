@@ -9,24 +9,6 @@ priv struct Coord {
     pub y: i64
 }
 
-@derive(Copy, Eq)
-priv enum BuildingType {
-    Pub
-    Transit
-    Bank
-    Shop
-    Lair
-    Other
-    Guild
-}
-
-priv struct Building {
-    pub id: str
-    pub kind: BuildingType
-    pub name: str
-    pub coord: Coord
-}
-
 priv const STREET_NAMES: [str; 100] = [
     "Aardvark", "Alder", "Buzzard", "Beech", "Cormorant", "Cedar", "Duck", "Dogwood", "Eagle", "Elm",
     "Ferret", "Fir", "Gibbon", "Gum", "Haddock", "Holly", "Iguana", "Ivy", "Jackal", "Juniper",
@@ -87,260 +69,6 @@ priv const PUB_COORDS: [Coord; 90] = [
     Coord { x: 115, y: 3 }, Coord { x: 65, y: 183 }, Coord { x: 155, y: 115 }, Coord { x: 5, y: 115 }, Coord { x: 121, y: 161 }, Coord { x: 153, y: 175 }, Coord { x: 19, y: 69 }, Coord { x: 179, y: 143 },
     Coord { x: 21, y: 187 }, Coord { x: 51, y: 185 }, Coord { x: 117, y: 77 }, Coord { x: 99, y: 73 }, Coord { x: 57, y: 173 }, Coord { x: 77, y: 179 }, Coord { x: 87, y: 23 }, Coord { x: 97, y: 11 },
     Coord { x: 105, y: 137 }, Coord { x: 163, y: 141 },
-]
-
-priv const BUILDING_COORDS: [Coord; 410] = [
-    Coord { x: 51, y: 51 }, Coord { x: 101, y: 51 }, Coord { x: 151, y: 51 }, Coord { x: 51, y: 101 }, Coord { x: 101, y: 101 }, Coord { x: 151, y: 101 }, Coord { x: 51, y: 151 }, Coord { x: 101, y: 151 },
-    Coord { x: 151, y: 151 }, Coord { x: 3, y: 165 }, Coord { x: 5, y: 81 }, Coord { x: 5, y: 161 }, Coord { x: 103, y: 33 }, Coord { x: 103, y: 75 }, Coord { x: 103, y: 199 }, Coord { x: 105, y: 61 },
-    Coord { x: 105, y: 147 }, Coord { x: 105, y: 183 }, Coord { x: 9, y: 53 }, Coord { x: 9, y: 79 }, Coord { x: 107, y: 57 }, Coord { x: 107, y: 81 }, Coord { x: 107, y: 131 }, Coord { x: 107, y: 145 },
-    Coord { x: 109, y: 29 }, Coord { x: 7, y: 27 }, Coord { x: 13, y: 3 }, Coord { x: 13, y: 105 }, Coord { x: 13, y: 161 }, Coord { x: 113, y: 47 }, Coord { x: 113, y: 79 }, Coord { x: 111, y: 93 },
-    Coord { x: 111, y: 163 }, Coord { x: 111, y: 177 }, Coord { x: 11, y: 187 }, Coord { x: 117, y: 3 }, Coord { x: 117, y: 151 }, Coord { x: 17, y: 9 }, Coord { x: 15, y: 75 }, Coord { x: 15, y: 155 },
-    Coord { x: 19, y: 129 }, Coord { x: 19, y: 179 }, Coord { x: 21, y: 197 }, Coord { x: 119, y: 39 }, Coord { x: 119, y: 181 }, Coord { x: 121, y: 41 }, Coord { x: 121, y: 157 }, Coord { x: 125, y: 31 },
-    Coord { x: 23, y: 65 }, Coord { x: 23, y: 181 }, Coord { x: 25, y: 5 }, Coord { x: 123, y: 75 }, Coord { x: 123, y: 91 }, Coord { x: 123, y: 95 }, Coord { x: 123, y: 11 }, Coord { x: 129, y: 69 },
-    Coord { x: 129, y: 143 }, Coord { x: 129, y: 179 }, Coord { x: 129, y: 181 }, Coord { x: 31, y: 93 }, Coord { x: 31, y: 105 }, Coord { x: 31, y: 135 }, Coord { x: 31, y: 149 }, Coord { x: 31, y: 177 },
-    Coord { x: 131, y: 79 }, Coord { x: 131, y: 153 }, Coord { x: 33, y: 193 }, Coord { x: 133, y: 99 }, Coord { x: 133, y: 119 }, Coord { x: 137, y: 63 }, Coord { x: 137, y: 85 }, Coord { x: 137, y: 107 },
-    Coord { x: 137, y: 195 }, Coord { x: 135, y: 11 }, Coord { x: 135, y: 143 }, Coord { x: 37, y: 1 }, Coord { x: 37, y: 141 }, Coord { x: 37, y: 159 }, Coord { x: 39, y: 87 }, Coord { x: 141, y: 51 },
-    Coord { x: 141, y: 97 }, Coord { x: 141, y: 143 }, Coord { x: 41, y: 33 }, Coord { x: 41, y: 41 }, Coord { x: 41, y: 197 }, Coord { x: 45, y: 31 }, Coord { x: 45, y: 59 }, Coord { x: 43, y: 27 },
-    Coord { x: 43, y: 37 }, Coord { x: 43, y: 7 }, Coord { x: 43, y: 69 }, Coord { x: 43, y: 91 }, Coord { x: 43, y: 97 }, Coord { x: 43, y: 15 }, Coord { x: 143, y: 81 }, Coord { x: 143, y: 13 },
-    Coord { x: 49, y: 67 }, Coord { x: 49, y: 15 }, Coord { x: 49, y: 183 }, Coord { x: 147, y: 23 }, Coord { x: 147, y: 43 }, Coord { x: 147, y: 177 }, Coord { x: 47, y: 161 }, Coord { x: 149, y: 187 },
-    Coord { x: 151, y: 23 }, Coord { x: 151, y: 65 }, Coord { x: 151, y: 175 }, Coord { x: 153, y: 73 }, Coord { x: 153, y: 9 }, Coord { x: 153, y: 101 }, Coord { x: 53, y: 69 }, Coord { x: 53, y: 169 },
-    Coord { x: 53, y: 171 }, Coord { x: 51, y: 157 }, Coord { x: 51, y: 159 }, Coord { x: 51, y: 183 }, Coord { x: 157, y: 21 }, Coord { x: 57, y: 75 }, Coord { x: 57, y: 135 }, Coord { x: 155, y: 187 },
-    Coord { x: 159, y: 73 }, Coord { x: 159, y: 159 }, Coord { x: 59, y: 55 }, Coord { x: 59, y: 143 }, Coord { x: 59, y: 155 }, Coord { x: 61, y: 19 }, Coord { x: 61, y: 199 }, Coord { x: 161, y: 5 },
-    Coord { x: 161, y: 179 }, Coord { x: 165, y: 39 }, Coord { x: 165, y: 89 }, Coord { x: 165, y: 175 }, Coord { x: 63, y: 89 }, Coord { x: 63, y: 121 }, Coord { x: 65, y: 85 }, Coord { x: 65, y: 89 },
-    Coord { x: 163, y: 23 }, Coord { x: 163, y: 49 }, Coord { x: 163, y: 181 }, Coord { x: 67, y: 21 }, Coord { x: 67, y: 25 }, Coord { x: 67, y: 37 }, Coord { x: 67, y: 53 }, Coord { x: 67, y: 73 },
-    Coord { x: 67, y: 83 }, Coord { x: 67, y: 117 }, Coord { x: 67, y: 149 }, Coord { x: 169, y: 57 }, Coord { x: 169, y: 115 }, Coord { x: 169, y: 151 }, Coord { x: 167, y: 151 }, Coord { x: 69, y: 97 },
-    Coord { x: 73, y: 63 }, Coord { x: 73, y: 113 }, Coord { x: 71, y: 23 }, Coord { x: 71, y: 31 }, Coord { x: 71, y: 159 }, Coord { x: 71, y: 197 }, Coord { x: 173, y: 141 }, Coord { x: 171, y: 37 },
-    Coord { x: 171, y: 91 }, Coord { x: 177, y: 97 }, Coord { x: 177, y: 19 }, Coord { x: 75, y: 21 }, Coord { x: 75, y: 49 }, Coord { x: 175, y: 63 }, Coord { x: 175, y: 129 }, Coord { x: 175, y: 15 },
-    Coord { x: 77, y: 33 }, Coord { x: 79, y: 23 }, Coord { x: 79, y: 83 }, Coord { x: 79, y: 1 }, Coord { x: 81, y: 121 }, Coord { x: 81, y: 133 }, Coord { x: 81, y: 185 }, Coord { x: 181, y: 47 },
-    Coord { x: 181, y: 57 }, Coord { x: 181, y: 63 }, Coord { x: 85, y: 41 }, Coord { x: 85, y: 161 }, Coord { x: 185, y: 47 }, Coord { x: 185, y: 87 }, Coord { x: 83, y: 23 }, Coord { x: 83, y: 157 },
-    Coord { x: 183, y: 3 }, Coord { x: 183, y: 97 }, Coord { x: 183, y: 187 }, Coord { x: 183, y: 195 }, Coord { x: 187, y: 137 }, Coord { x: 187, y: 183 }, Coord { x: 189, y: 49 }, Coord { x: 87, y: 87 },
-    Coord { x: 87, y: 165 }, Coord { x: 1, y: 155 }, Coord { x: 93, y: 169 }, Coord { x: 193, y: 89 }, Coord { x: 193, y: 171 }, Coord { x: 95, y: 91 }, Coord { x: 95, y: 165 }, Coord { x: 95, y: 189 },
-    Coord { x: 197, y: 151 }, Coord { x: 197, y: 187 }, Coord { x: 97, y: 9 }, Coord { x: 99, y: 123 }, Coord { x: 101, y: 47 }, Coord { x: 101, y: 147 }, Coord { x: 199, y: 149 }, Coord { x: 29, y: 67 },
-    Coord { x: 45, y: 23 }, Coord { x: 181, y: 33 }, Coord { x: 25, y: 27 }, Coord { x: 57, y: 7 }, Coord { x: 15, y: 15 }, Coord { x: 31, y: 129 }, Coord { x: 71, y: 143 }, Coord { x: 109, y: 129 },
-    Coord { x: 63, y: 97 }, Coord { x: 95, y: 181 }, Coord { x: 171, y: 41 }, Coord { x: 23, y: 169 }, Coord { x: 65, y: 137 }, Coord { x: 175, y: 53 }, Coord { x: 27, y: 197 }, Coord { x: 137, y: 127 },
-    Coord { x: 25, y: 145 }, Coord { x: 151, y: 153 }, Coord { x: 73, y: 157 }, Coord { x: 23, y: 89 }, Coord { x: 175, y: 7 }, Coord { x: 115, y: 185 }, Coord { x: 91, y: 167 }, Coord { x: 175, y: 47 },
-    Coord { x: 125, y: 69 }, Coord { x: 169, y: 123 }, Coord { x: 107, y: 197 }, Coord { x: 169, y: 11 }, Coord { x: 19, y: 135 }, Coord { x: 105, y: 197 }, Coord { x: 161, y: 91 }, Coord { x: 161, y: 141 },
-    Coord { x: 135, y: 199 }, Coord { x: 165, y: 75 }, Coord { x: 151, y: 141 }, Coord { x: 163, y: 83 }, Coord { x: 149, y: 175 }, Coord { x: 169, y: 87 }, Coord { x: 171, y: 181 }, Coord { x: 91, y: 137 },
-    Coord { x: 47, y: 3 }, Coord { x: 9, y: 39 }, Coord { x: 55, y: 65 }, Coord { x: 177, y: 141 }, Coord { x: 29, y: 21 }, Coord { x: 145, y: 93 }, Coord { x: 65, y: 103 }, Coord { x: 73, y: 13 },
-    Coord { x: 199, y: 189 }, Coord { x: 95, y: 61 }, Coord { x: 157, y: 5 }, Coord { x: 177, y: 183 }, Coord { x: 91, y: 125 }, Coord { x: 47, y: 191 }, Coord { x: 97, y: 157 }, Coord { x: 159, y: 109 },
-    Coord { x: 189, y: 5 }, Coord { x: 131, y: 111 }, Coord { x: 17, y: 109 }, Coord { x: 51, y: 31 }, Coord { x: 83, y: 185 }, Coord { x: 157, y: 85 }, Coord { x: 143, y: 39 }, Coord { x: 197, y: 97 },
-    Coord { x: 131, y: 195 }, Coord { x: 17, y: 157 }, Coord { x: 27, y: 89 }, Coord { x: 39, y: 107 }, Coord { x: 67, y: 171 }, Coord { x: 109, y: 1 }, Coord { x: 171, y: 43 }, Coord { x: 115, y: 3 },
-    Coord { x: 65, y: 183 }, Coord { x: 155, y: 115 }, Coord { x: 5, y: 115 }, Coord { x: 121, y: 161 }, Coord { x: 153, y: 175 }, Coord { x: 19, y: 69 }, Coord { x: 179, y: 143 }, Coord { x: 21, y: 187 },
-    Coord { x: 51, y: 185 }, Coord { x: 117, y: 77 }, Coord { x: 99, y: 73 }, Coord { x: 57, y: 173 }, Coord { x: 77, y: 179 }, Coord { x: 87, y: 23 }, Coord { x: 97, y: 11 }, Coord { x: 105, y: 137 },
-    Coord { x: 163, y: 141 }, Coord { x: 89, y: 81 }, Coord { x: 91, y: 81 }, Coord { x: 129, y: 3 }, Coord { x: 125, y: 9 }, Coord { x: 121, y: 3 }, Coord { x: 101, y: 95 }, Coord { x: 13, y: 199 },
-    Coord { x: 115, y: 101 }, Coord { x: 103, y: 181 }, Coord { x: 191, y: 77 }, Coord { x: 23, y: 21 }, Coord { x: 119, y: 171 }, Coord { x: 87, y: 79 }, Coord { x: 93, y: 27 }, Coord { x: 9, y: 9 },
-    Coord { x: 103, y: 137 }, Coord { x: 47, y: 85 }, Coord { x: 161, y: 161 }, Coord { x: 125, y: 27 }, Coord { x: 47, y: 55 }, Coord { x: 49, y: 99 }, Coord { x: 179, y: 173 }, Coord { x: 71, y: 1 },
-    Coord { x: 145, y: 47 }, Coord { x: 181, y: 151 }, Coord { x: 115, y: 171 }, Coord { x: 191, y: 7 }, Coord { x: 3, y: 3 }, Coord { x: 151, y: 129 }, Coord { x: 117, y: 113 }, Coord { x: 33, y: 163 },
-    Coord { x: 125, y: 5 }, Coord { x: 125, y: 1 }, Coord { x: 125, y: 3 }, Coord { x: 55, y: 119 }, Coord { x: 141, y: 139 }, Coord { x: 103, y: 93 }, Coord { x: 181, y: 139 }, Coord { x: 71, y: 49 },
-    Coord { x: 39, y: 167 }, Coord { x: 71, y: 193 }, Coord { x: 71, y: 47 }, Coord { x: 111, y: 181 }, Coord { x: 115, y: 57 }, Coord { x: 153, y: 189 }, Coord { x: 71, y: 153 }, Coord { x: 89, y: 3 },
-    Coord { x: 105, y: 105 }, Coord { x: 93, y: 101 }, Coord { x: 125, y: 113 }, Coord { x: 129, y: 153 }, Coord { x: 133, y: 27 }, Coord { x: 179, y: 175 }, Coord { x: 177, y: 139 }, Coord { x: 103, y: 139 },
-    Coord { x: 49, y: 103 }, Coord { x: 159, y: 177 }, Coord { x: 159, y: 1 }, Coord { x: 159, y: 133 }, Coord { x: 159, y: 199 }, Coord { x: 159, y: 31 }, Coord { x: 159, y: 59 }, Coord { x: 159, y: 103 },
-    Coord { x: 159, y: 161 }, Coord { x: 159, y: 91 }, Coord { x: 97, y: 61 }, Coord { x: 55, y: 155 }, Coord { x: 99, y: 55 }, Coord { x: 181, y: 191 }, Coord { x: 111, y: 85 }, Coord { x: 85, y: 143 },
-    Coord { x: 55, y: 35 }, Coord { x: 105, y: 107 }, Coord { x: 21, y: 3 }, Coord { x: 197, y: 117 }, Coord { x: 71, y: 101 }, Coord { x: 71, y: 155 }, Coord { x: 111, y: 153 }, Coord { x: 71, y: 27 },
-    Coord { x: 107, y: 49 }, Coord { x: 85, y: 89 }, Coord { x: 155, y: 199 }, Coord { x: 93, y: 71 }, Coord { x: 101, y: 139 }, Coord { x: 19, y: 33 }, Coord { x: 45, y: 103 }, Coord { x: 89, y: 79 },
-    Coord { x: 105, y: 139 }, Coord { x: 95, y: 27 }, Coord { x: 141, y: 151 }, Coord { x: 115, y: 53 }, Coord { x: 101, y: 153 }, Coord { x: 147, y: 97 }, Coord { x: 191, y: 81 }, Coord { x: 93, y: 161 },
-    Coord { x: 161, y: 81 }, Coord { x: 107, y: 47 }, Coord { x: 97, y: 67 }, Coord { x: 155, y: 155 }, Coord { x: 189, y: 199 }, Coord { x: 187, y: 177 }, Coord { x: 121, y: 3 }, Coord { x: 181, y: 133 },
-    Coord { x: 93, y: 103 }, Coord { x: 89, y: 101 }, Coord { x: 133, y: 107 }, Coord { x: 93, y: 109 }, Coord { x: 197, y: 41 }, Coord { x: 93, y: 41 }, Coord { x: 147, y: 145 }, Coord { x: 83, y: 155 },
-    Coord { x: 119, y: 1 }, Coord { x: 93, y: 151 },
-]
-
-priv const BUILDING_TYPES: [BuildingType; 410] = [
-    .Transit, .Transit, .Transit, .Transit, .Transit, .Transit, .Transit, .Transit, .Transit, .Bank, .Bank, .Bank,
-    .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank,
-    .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank,
-    .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank,
-    .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank,
-    .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank,
-    .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank,
-    .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank,
-    .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank,
-    .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank,
-    .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank,
-    .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank,
-    .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank,
-    .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank,
-    .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank,
-    .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank,
-    .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank, .Bank,
-    .Bank, .Bank, .Bank, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub,
-    .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub,
-    .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub,
-    .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub,
-    .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub,
-    .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub,
-    .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub,
-    .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Pub, .Other, .Other, .Other,
-    .Other, .Other, .Other, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair,
-    .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair,
-    .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair,
-    .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair,
-    .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair,
-    .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair,
-    .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair,
-    .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair,
-    .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair, .Lair,
-    .Lair, .Lair,
-]
-
-priv const BUILDING_IDS: [str; 410] = [
-    "transit_1", "transit_2", "transit_3", "transit_4", "transit_5", "transit_6", "transit_7", "transit_8",
-    "transit_9", "bank_1", "bank_2", "bank_3", "bank_4", "bank_5", "bank_6", "bank_7",
-    "bank_8", "bank_9", "bank_10", "bank_11", "bank_12", "bank_13", "bank_14", "bank_15",
-    "bank_16", "bank_17", "bank_18", "bank_19", "bank_20", "bank_21", "bank_22", "bank_23",
-    "bank_24", "bank_25", "bank_26", "bank_27", "bank_28", "bank_29", "bank_30", "bank_31",
-    "bank_32", "bank_33", "bank_34", "bank_35", "bank_36", "bank_37", "bank_38", "bank_39",
-    "bank_40", "bank_41", "bank_42", "bank_43", "bank_44", "bank_45", "bank_46", "bank_47",
-    "bank_48", "bank_49", "bank_50", "bank_51", "bank_52", "bank_53", "bank_54", "bank_55",
-    "bank_56", "bank_57", "bank_58", "bank_59", "bank_60", "bank_61", "bank_62", "bank_63",
-    "bank_64", "bank_65", "bank_66", "bank_67", "bank_68", "bank_69", "bank_70", "bank_71",
-    "bank_72", "bank_73", "bank_74", "bank_75", "bank_76", "bank_77", "bank_78", "bank_79",
-    "bank_80", "bank_81", "bank_82", "bank_83", "bank_84", "bank_85", "bank_86", "bank_87",
-    "bank_88", "bank_89", "bank_90", "bank_91", "bank_92", "bank_93", "bank_94", "bank_95",
-    "bank_96", "bank_97", "bank_98", "bank_99", "bank_100", "bank_101", "bank_102", "bank_103",
-    "bank_104", "bank_105", "bank_106", "bank_107", "bank_108", "bank_109", "bank_110", "bank_111",
-    "bank_112", "bank_113", "bank_114", "bank_115", "bank_116", "bank_117", "bank_118", "bank_119",
-    "bank_120", "bank_121", "bank_122", "bank_123", "bank_124", "bank_125", "bank_126", "bank_127",
-    "bank_128", "bank_129", "bank_130", "bank_131", "bank_132", "bank_133", "bank_134", "bank_135",
-    "bank_136", "bank_137", "bank_138", "bank_139", "bank_140", "bank_141", "bank_142", "bank_143",
-    "bank_144", "bank_145", "bank_146", "bank_147", "bank_148", "bank_149", "bank_150", "bank_151",
-    "bank_152", "bank_153", "bank_154", "bank_155", "bank_156", "bank_157", "bank_158", "bank_159",
-    "bank_160", "bank_161", "bank_162", "bank_163", "bank_164", "bank_165", "bank_166", "bank_167",
-    "bank_168", "bank_169", "bank_170", "bank_171", "bank_172", "bank_173", "bank_174", "bank_175",
-    "bank_176", "bank_177", "bank_178", "bank_179", "bank_180", "bank_181", "bank_182", "bank_183",
-    "bank_184", "bank_185", "bank_186", "bank_187", "bank_188", "bank_189", "bank_190", "bank_191",
-    "bank_192", "bank_193", "bank_194", "bank_195", "bank_196", "bank_197", "bank_198", "pub_1",
-    "pub_2", "pub_3", "pub_4", "pub_5", "pub_6", "pub_7", "pub_8", "pub_9",
-    "pub_10", "pub_11", "pub_12", "pub_13", "pub_14", "pub_15", "pub_16", "pub_17",
-    "pub_18", "pub_19", "pub_20", "pub_21", "pub_22", "pub_23", "pub_24", "pub_25",
-    "pub_26", "pub_27", "pub_28", "pub_29", "pub_30", "pub_31", "pub_32", "pub_33",
-    "pub_34", "pub_35", "pub_36", "pub_37", "pub_38", "pub_39", "pub_40", "pub_41",
-    "pub_42", "pub_43", "pub_44", "pub_45", "pub_46", "pub_47", "pub_48", "pub_49",
-    "pub_50", "pub_51", "pub_52", "pub_53", "pub_54", "pub_55", "pub_56", "pub_57",
-    "pub_58", "pub_59", "pub_60", "pub_61", "pub_62", "pub_63", "pub_64", "pub_65",
-    "pub_66", "pub_67", "pub_68", "pub_69", "pub_70", "pub_71", "pub_72", "pub_73",
-    "pub_74", "pub_75", "pub_76", "pub_77", "pub_78", "pub_79", "pub_80", "pub_81",
-    "pub_82", "pub_83", "pub_84", "pub_85", "pub_86", "pub_87", "pub_88", "pub_89",
-    "pub_90", "hall_of_binding", "hall_of_severance", "cloister_of_secrets", "the_sanguinarium", "the_sepulchre_of_shadows", "the_eternal_aubade_of_mystical_treasures", "lair_1",
-    "lair_2", "lair_3", "lair_4", "lair_5", "lair_6", "lair_7", "lair_8", "lair_9",
-    "lair_10", "lair_11", "lair_12", "lair_13", "lair_14", "lair_15", "lair_16", "lair_17",
-    "lair_18", "lair_19", "lair_20", "lair_21", "lair_22", "lair_23", "lair_24", "lair_25",
-    "lair_26", "lair_27", "lair_28", "lair_29", "lair_30", "lair_31", "lair_32", "lair_33",
-    "lair_34", "lair_35", "lair_36", "lair_37", "lair_38", "lair_39", "lair_40", "lair_41",
-    "lair_42", "lair_43", "lair_44", "lair_45", "lair_46", "lair_47", "lair_48", "lair_49",
-    "lair_50", "lair_51", "lair_52", "lair_53", "lair_54", "lair_55", "lair_56", "lair_57",
-    "lair_58", "lair_59", "lair_60", "lair_61", "lair_62", "lair_63", "lair_64", "lair_65",
-    "lair_66", "lair_67", "lair_68", "lair_69", "lair_70", "lair_71", "lair_72", "lair_73",
-    "lair_74", "lair_75", "lair_76", "lair_77", "lair_78", "lair_79", "lair_80", "lair_81",
-    "lair_82", "lair_83", "lair_84", "lair_85", "lair_86", "lair_87", "lair_88", "lair_89",
-    "lair_90", "lair_91", "lair_92", "lair_93", "lair_94", "lair_95", "lair_96", "lair_97",
-    "lair_98", "lair_99", "lair_100", "lair_101", "lair_102", "lair_103", "lair_104", "lair_105",
-    "lair_106", "lair_107",
-]
-
-priv const BUILDING_NAMES: [str; 410] = [
-    "Calliope Station", "Clio Station", "Erato Station", "Eutepre Station",
-    "Melpomene Station", "Polyhymnia Station", "Terpsichore Station", "Thalia Station",
-    "Urania Station", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "$$BANK$$",
-    "$$BANK$$", "$$BANK$$", "$$BANK$$", "Abbot's Tavern",
-    "Archer's Tavern", "Baker's Tavern", "Balmer's Tavern", "Barker's Tavern",
-    "Bloodwood Canopy Cafe", "Bowyer's Tavern", "Chandler's Tavern", "Club Xendom",
-    "Draper's Tavern", "Falconer's Tavern", "Fiddler's Tavern", "Fisher's Tavern",
-    "Five French Hens", "Freeman's Tavern", "Harper's Tavern", "Hawker's Tavern",
-    "Hunter's Tavern", "Lovers at Dawn Inn", "Marbler's Tavern", "Miller's Tavern",
-    "Oyler's Tavern", "Painter's Tavern", "Peace De Résistance", "Porter's Tavern",
-    "Pub Forty-two", "Ratskeller", "Rider's Tavern", "Rogue's Tavern",
-    "Shooter's Tavern", "Ten Turtle Doves", "The Angel's Wing", "The Axeman and Guillotine",
-    "The Blinking Pixie", "The Book and Beggar", "The Booze Hall", "The Brain and Hatchling",
-    "The Brimming Brew", "The Broken Lover", "The Burning Brand", "The Cart and Castle",
-    "The Celtic Moonlight", "The Clam and Champion", "The Cosy Walrus", "The Crossed Swords Tavern",
-    "The Crouching Tiger", "The Crow's Nest Tavern", "The Dead of Night", "The Dog House",
-    "The Drunk Cup", "The Ferryman's Arms", "The Flirty Angel", "The Freudian Slip",
-    "The Ghastly Flabber", "The Golden Patridge", "The Guardian Outpost", "The Gunny's Shack",
-    "The Hearth and Sabre", "The Hell's Angels Clubhouse", "The Kestrel", "The Last Days",
-    "The Lazy Sunflower", "The Lightbringer", "The Lounge", "The Marsupial",
-    "The McAllister Tavern", "The Moon", "The Ox and Bow", "The Palm & Parson Public Tavern",
-    "The Poltroon", "The Red Arch", "The Round Room", "The Scupper and Forage",
-    "The Shattered Platter", "The Shining Devil", "The Sign of the Times", "The Stick and Stag",
-    "The Sun", "The Sunken Sofa", "The Swords at Dawn", "The Teapot and Toxin",
-    "The Thief of Hearts", "The Thorn's Pride", "The Two Sisters", "The Wart and Whisk",
-    "The Whirling Dervish", "The Wild Hunt", "Vagabond's Tavern", "Xendom Tavern",
-    "Ye Olde Gallows Ale House", "Hall of Binding", "Hall of Severance", "Cloister of Secrets",
-    "The Sanguinarium", "The Sepulchre of Shadows", "The Eternal Aubade of Mystical Treasures", "Ace's House of Dumont",
-    "Alatáriël Maenor", "Alpha Dragon's and Lyric's House of Dragon and Flame", "AmadisdeGaula's Stellaburgi", "Andre's Crypt",
-    "Annabelle's Paradise", "Anthony's Gero Claw", "Aphaythean Vineyards", "Archangel's Castle",
-    "Avant's Garden", "bitercat's mews", "black_dragonet's mansion", "Blutengel's Temple of Blood",
-    "Cair Paravel", "Capadocian Castle", "Castle of Shadows", "Castle RavenesQue",
-    "ChaosRaven's Dimensional Tower", "CHASS's forever-blues hall", "CrimsonClover's Hideaway", "CrowsSong's Blackbird Towers",
-    "D'dary Manor", "Daphne's Dungeons", "DarkestDesire's Chambers", "deaths embrace's House of R'lyeh",
-    "Devil Miyu's Abeir-Toril", "Devil Miyu's Edge of Reason", "Devil Miyu's Lair", "ElishaDraken's Sanguine Ankh",
-    "espy's Jaded Sorrows", "Freedom Trade Alliance", "Gypsychild's Caravan", "Hesu's Place",
-    "Hexenkessel", "Jacomo Varis' Shadow Manor", "jaxi's and Speedy's Cave", "King Lestat's Le Paradis Caché",
-    "La Cucina", "Lady Ophy's and WhiteLighter's Abode", "LadyFae's and nitenurse's Solas Gealaí Caisleán", "Lass' Lair",
-    "Lord Galamushi's Enchanted Mansion", "Majica's Playground", "Marlena's Wishing Well", "Master Dracula's and Juliana's Abode",
-    "Moirai's Gate to the Church of Blood", "Moonlight Gardens", "Ms Delgado's Manor", "MyMotherInLaw's Home for Wayward Ghouls",
-    "NightWatch Headquarters", "obsidian's Arboretum", "obsidian's Castle of Warwick", "obsidian's Château de la Lumière",
-    "obsidian's château noir", "obsidian's Hall of Shifting Realms", "obsidian's Penthouse", "obsidian's Silver Towers",
-    "obsidian's Tranquility", "obsidians, Phoenixxe's and Em's Heaven's Gate", "Occamrazor's House of Ears", "Ordo Dracul Sanctum",
-    "Palazzo Lucius", "Pandrora and CBK's Chamber of Horrors", "RemipunX's Sacred Yew", "renovate's grove",
-    "Saki's Fondest Wish", "Samantha Dawn's Salacious Sojourn", "Sartori's Domicile", "SCORPIOUS1's Tower of Truth",
-    "setitevampyr's Temple", "Shaarinya's Sanguine Sanctuary", "Shadow bat's Sanctorium", "SIE Compound",
-    "starreagle's Paradise Lair", "Steele Industries", "stormy jayne's web", "Talon Castle",
-    "tejas_dragon's Lair", "The Calignite", "The COVE", "The Dragons Lair Club",
-    "The Eternal Spiral", "The goatsucker's lair", "The Halls of Heorot", "The Inner Circle Manor",
-    "The Ivory Tower", "The Ixora Estate", "The Lokason Myrkrasetur", "The Path of Enlightenment Castle",
-    "The RavenBlack Bite", "The Reynolds' Estate", "The River Passage", "The Sakura Garden",
-    "The Sanctum of Vermathrax-rex and Bellina", "The Scythe's Negotiation Offices", "The Sepulchre of Shadows", "The Towers of the Crossed Swords",
-    "Wilde Sanctuary", "Wilde Wolfe Estate", "Willhelm's Warrior House", "Willow Woods' & The Ent Moot",
-    "Wolfe Mansion", "Wolfe Mansion", "Wolfshadow's and Crazy's RBC Casino", "Wyndcryer's TygerNight's and Bambi's Lair",
-    "X", "Hellfire Club",
 ]
 
 priv fn ordinal(n: i64) -> str {
@@ -450,34 +178,22 @@ priv fn manhattan_distance(a: Coord, b: Coord) -> i64 {
     (b.x - a.x).abs() + (b.y - a.y).abs()
 }
 
-priv fn get_building_at(x: i64, y: i64) -> Option<Building> {
+priv fn coord_in(x: i64, y: i64, coords: [Coord]) -> bool {
     let i: u64 = 0
-    while i < BUILDING_COORDS.len() {
-        let c = BUILDING_COORDS[i]
+    while i < coords.len() {
+        let c = coords[i]
         if c.x == x && c.y == y {
-            return .Some(Building {
-                id: BUILDING_IDS[i].clone()
-                kind: BUILDING_TYPES[i]
-                name: BUILDING_NAMES[i].clone()
-                coord: c
-            })
-        }
-        i = i + 1
-    }
-    .None
-}
-
-priv fn is_unsafe_sleep_coord(x: i64, y: i64) -> bool {
-    let i: u64 = 0
-    while i < BUILDING_COORDS.len() {
-        let c = BUILDING_COORDS[i]
-        if c.x == x && c.y == y {
-            let kind = BUILDING_TYPES[i]
-            return kind == .Bank || kind == .Transit || kind == .Pub
+            return true
         }
         i = i + 1
     }
     false
+}
+
+priv fn is_unsafe_sleep_coord(x: i64, y: i64) -> bool {
+    coord_in(x, y, BANK_COORDS)
+        || coord_in(x, y, TRANSIT_COORDS)
+        || coord_in(x, y, PUB_COORDS)
 }
 
 priv fn nearest_bank(x: i64, y: i64) -> Coord {
